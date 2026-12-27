@@ -17,6 +17,7 @@ Design guarantees:
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
 import json
 import logging
@@ -1669,6 +1670,99 @@ class AniLibertyManager:
             await asyncio.sleep(0.5)
         return self._stop_event.is_set()
 
+    async def _download_poster_as_jpg(self, poster_url: str, rid: int) -> io.BytesIO | None:
+        if not poster_url or not _is_safe_host_resolved(poster_url):
+            return None
+        headers = {
+            "User-Agent": _BROWSER_UA,
+            "Accept": "image/jpeg,image/png,image/webp,*/*",
+            "Referer": "https://aniliberty.top/",
+        }
+        raw = b""
+        cur_url = poster_url
+        try:
+            async with aiohttp.ClientSession(
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20, connect=10),
+            ) as session:
+                for _ in range(5):
+                    if not _is_safe_host_resolved(cur_url):
+                        return None
+                    async with session.get(cur_url, allow_redirects=False) as resp:
+                        if resp.status in (301, 302, 303, 307, 308):
+                            loc = resp.headers.get("Location") or ""
+                            if not loc:
+                                return None
+                            cur_url = urljoin(cur_url, loc)
+                            continue
+                        if resp.status != 200:
+                            return None
+                        raw = await resp.read()
+                        break
+        except Exception as e:
+            logger.debug(f"Poster download failed for al{rid}: {e}")
+            return None
+
+        if not raw or len(raw) < 100 or len(raw) > 15 * 1024 * 1024:
+            return None
+
+        # Already JPEG or PNG -> Telegram treats these as proper photos with captions
+        if raw.startswith(b"\xff\xd8\xff"):
+            buf = io.BytesIO(raw)
+            buf.name = f"poster_{rid}.jpg"
+            return buf
+        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            buf = io.BytesIO(raw)
+            buf.name = f"poster_{rid}.png"
+            return buf
+
+        # WebP (or AVIF/other) -> convert to JPEG so Telegram does NOT send it as a captionless sticker!
+        try:
+            from PIL import Image  # type: ignore
+
+            with Image.open(io.BytesIO(raw)) as im:
+                rgb = im.convert("RGB")
+                out_buf = io.BytesIO()
+                rgb.save(out_buf, format="JPEG", quality=92, optimize=True)
+                out_buf.seek(0)
+                out_buf.name = f"poster_{rid}.jpg"
+                return out_buf
+        except Exception:
+            pass
+
+        if _ffmpeg_available():
+            _TMP_DIR.mkdir(parents=True, exist_ok=True)
+            in_p = _TMP_DIR / f".poster_{rid}.webp"
+            out_p = _TMP_DIR / f".poster_{rid}.jpg"
+            try:
+                in_p.write_bytes(raw)
+                proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel", "error",
+                    "-i", str(in_p),
+                    "-frames:v", "1",
+                    "-q:v", "2",
+                    str(out_p),
+                )
+                await asyncio.wait_for(proc.wait(), timeout=20.0)
+                if proc.returncode == 0 and out_p.exists() and out_p.stat().st_size > 100:
+                    jpg_bytes = out_p.read_bytes()
+                    buf = io.BytesIO(jpg_bytes)
+                    buf.name = f"poster_{rid}.jpg"
+                    return buf
+            except Exception as e:
+                logger.debug(f"Poster ffmpeg convert failed for al{rid}: {e}")
+            finally:
+                for p in (in_p, out_p):
+                    try:
+                        if p.exists():
+                            p.unlink()
+                    except Exception:
+                        pass
+        return None
+
     async def _send_release_poster(
         self,
         *,
@@ -1695,9 +1789,16 @@ class AniLibertyManager:
             send_kwargs["reply_to"] = posters_tid
         try:
             sent = None
-            if poster_url and _is_safe_host_resolved(poster_url):
+            photo_buf = await self._download_poster_as_jpg(poster_url, rid) if poster_url else None
+            if photo_buf is not None:
                 try:
-                    sent = await bot_client.send_file(anime_chat_id, poster_url, caption=caption[:1020], **send_kwargs)
+                    sent = await bot_client.send_file(
+                        anime_chat_id,
+                        photo_buf,
+                        caption=caption[:1020],
+                        force_document=False,
+                        **send_kwargs,
+                    )
                 except Exception:
                     sent = await bot_client.send_message(anime_chat_id, caption[:4000], link_preview=False, **send_kwargs)
             else:
