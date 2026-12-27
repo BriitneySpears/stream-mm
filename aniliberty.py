@@ -409,61 +409,210 @@ def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
-async def remux_hls_to_mp4(hls_url: str, output_path: Path, *, timeout_sec: int = 900) -> tuple[bool, str]:
-    """
-    Download HLS (.m3u8) and losslessly remux to MP4 via `ffmpeg -c copy`.
-    No re-encoding — fast, crisp original quality, minimal CPU.
-    """
-    if not _ffmpeg_available():
-        return False, "ffmpeg не установлен на сервере (пересоберите Docker или установите apt install ffmpeg)"
-    if not _is_safe_host_resolved(hls_url):
-        return False, "Небезопасный URL потока"
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    # Remove any stale partial file
-    try:
-        if output_path.exists():
-            output_path.unlink()
-    except Exception:
-        pass
 
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-loglevel", "error",
-        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-        "-reconnect", "1",
-        "-reconnect_streamed", "1",
-        "-reconnect_delay_max", "5",
-        "-i", hls_url,
-        "-c", "copy",
-        "-bsf:a", "aac_adtstoasc",
-        "-movflags", "+faststart",
-        str(output_path),
+def _format_ffmpeg_error(stderr_bytes: bytes | None, returncode: int | None) -> str:
+    txt = (stderr_bytes or b"").decode("utf-8", errors="ignore").strip()
+    if not txt:
+        return f"ffmpeg код {returncode}: ошибка загрузки HLS"
+    # Keep lines with actual reason (e.g. HTTP 400/403/404) instead of long URL echoes
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    useful = [
+        ln for ln in lines
+        if not ln.lower().startswith("error opening input file http")
     ]
+    summary = " | ".join(useful[-2:] if useful else lines[-2:])
+    if len(summary) > 220:
+        summary = summary[-220:]
+    return f"ffmpeg код {returncode}: {summary}"
+
+
+async def _fetch_text_safe(session: aiohttp.ClientSession, url: str) -> tuple[str, str]:
+    """Fetch small text (m3u8 playlist) following validated redirects. Returns (final_url, text)."""
+    cur_url = url
+    for _ in range(5):
+        if not _is_safe_host_resolved(cur_url):
+            raise ValueError("Небезопасный URL редиректа")
+        async with session.get(cur_url, allow_redirects=False) as resp:
+            if resp.status in (301, 302, 303, 307, 308):
+                loc = resp.headers.get("Location") or ""
+                if not loc:
+                    raise RuntimeError(f"Пустой redirect ({resp.status})")
+                cur_url = urljoin(cur_url, loc)
+                continue
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status} при загрузке плейлиста")
+            raw = await resp.read()
+            if len(raw) > 5 * 1024 * 1024:
+                raise RuntimeError("Слишком большой плейлист m3u8")
+            return cur_url, raw.decode("utf-8", errors="ignore")
+    raise RuntimeError("Слишком много редиректов плейлиста")
+
+
+async def _fetch_bytes_safe(session: aiohttp.ClientSession, url: str, dest: Path, *, max_bytes: int = 80 * 1024 * 1024) -> int:
+    """Download a single HLS segment/key safely into dest with retry."""
+    last_err = ""
+    for attempt in range(3):
+        cur_url = url
+        try:
+            for _ in range(5):
+                if not _is_safe_host_resolved(cur_url):
+                    raise ValueError("Небезопасный URL сегмента")
+                async with session.get(cur_url, allow_redirects=False) as resp:
+                    if resp.status in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("Location") or ""
+                        if not loc:
+                            raise RuntimeError(f"Пустой redirect ({resp.status})")
+                        cur_url = urljoin(cur_url, loc)
+                        continue
+                    if resp.status != 200:
+                        raise RuntimeError(f"HTTP {resp.status}")
+                    total = 0
+                    with open(dest, "wb") as f:
+                        async for chunk in resp.content.iter_chunked(65536):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise RuntimeError("Сегмент превышает лимит")
+                            f.write(chunk)
+                    if total <= 0:
+                        raise RuntimeError("Пустой сегмент")
+                    return total
+            raise RuntimeError("Слишком много редиректов сегмента")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last_err = str(exc)[:160]
+            try:
+                if dest.exists():
+                    dest.unlink()
+            except Exception:
+                pass
+            await asyncio.sleep(0.8 * (attempt + 1))
+    raise RuntimeError(f"Сегмент не скачался: {last_err}")
+
+
+async def _download_hls_via_aiohttp(
+    hls_url: str,
+    output_path: Path,
+    *,
+    timeout_sec: int = 900,
+) -> tuple[bool, str]:
+    """
+    Fallback HLS downloader: fetches .m3u8 and .ts segments via aiohttp (clean HTTP stack,
+    browser headers) and runs ffmpeg strictly offline to remux into MP4 (-c copy).
+    """
+    seg_dir = (output_path.parent / f".segs_{output_path.stem}").resolve()
+    if not str(seg_dir).startswith(str(_TMP_DIR) + os.sep):
+        return False, "Небезопасная временная папка сегментов"
+    if seg_dir.exists():
+        shutil.rmtree(seg_dir, ignore_errors=True)
+    seg_dir.mkdir(parents=True, exist_ok=True)
+
+    headers = {
+        "User-Agent": _BROWSER_UA,
+        "Accept": "*/*",
+        "Referer": "https://aniliberty.top/",
+        "Origin": "https://aniliberty.top",
+    }
+    timeout = aiohttp.ClientTimeout(total=120, connect=20, sock_read=60)
     proc: asyncio.subprocess.Process | None = None
     try:
+        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
+            playlist_url, playlist_text = await _fetch_text_safe(session, hls_url)
+
+            # Handle master playlist by picking the highest bandwidth variant
+            if "#EXT-X-STREAM-INF" in playlist_text:
+                p_lines = [ln.strip() for ln in playlist_text.splitlines() if ln.strip()]
+                variants: list[tuple[int, str]] = []
+                for idx_ln, ln in enumerate(p_lines):
+                    if ln.startswith("#EXT-X-STREAM-INF") and idx_ln + 1 < len(p_lines):
+                        next_ln = p_lines[idx_ln + 1]
+                        if not next_ln.startswith("#"):
+                            m_bw = re.search(r"BANDWIDTH=(\d+)", ln)
+                            bw = int(m_bw.group(1)) if m_bw else 0
+                            variants.append((bw, urljoin(playlist_url, next_ln)))
+                if not variants:
+                    return False, "Пустой master-плейлист HLS"
+                variants.sort(key=lambda kv: kv[0], reverse=True)
+                playlist_url, playlist_text = await _fetch_text_safe(session, variants[0][1])
+
+            # Parse media playlist and schedule segment / key / map downloads
+            out_lines: list[str] = []
+            downloads: list[tuple[str, Path]] = []
+            seg_idx = 0
+            key_idx = 0
+            uri_re = re.compile(r'URI="([^"]+)"')
+
+            for raw_ln in playlist_text.splitlines():
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                if ln.startswith("#EXT-X-KEY") or ln.startswith("#EXT-X-MAP"):
+                    m_u = uri_re.search(ln)
+                    if m_u:
+                        remote_u = urljoin(playlist_url, m_u.group(1))
+                        key_idx += 1
+                        ext = ".mp4" if ln.startswith("#EXT-X-MAP") else ".key"
+                        local_name = f"meta_{key_idx:04d}{ext}"
+                        downloads.append((remote_u, seg_dir / local_name))
+                        ln = uri_re.sub(f'URI="{local_name}"', ln, count=1)
+                    out_lines.append(ln)
+                elif ln.startswith("#"):
+                    out_lines.append(ln)
+                else:
+                    remote_u = urljoin(playlist_url, ln)
+                    seg_idx += 1
+                    local_name = f"seg_{seg_idx:05d}.ts"
+                    downloads.append((remote_u, seg_dir / local_name))
+                    out_lines.append(local_name)
+
+            if seg_idx == 0:
+                return False, "В плейлисте HLS не найдены сегменты"
+
+            local_m3u8 = seg_dir / "playlist.m3u8"
+            local_m3u8.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+            sem = asyncio.Semaphore(6)
+            deadline = time.monotonic() + max(60.0, float(timeout_sec) - 90.0)
+
+            async def _dl_job(r_url: str, dest_p: Path) -> None:
+                async with sem:
+                    if time.monotonic() > deadline:
+                        raise asyncio.TimeoutError("Таймаут загрузки сегментов HLS")
+                    await _fetch_bytes_safe(session, r_url, dest_p)
+
+            await asyncio.gather(*(_dl_job(u, p) for u, p in downloads))
+
+        # Offline lossless remux via ffmpeg (zero HTTP requests inside ffmpeg)
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-allowed_extensions", "ALL",
+            "-protocol_whitelist", "file,crypto,data",
+            "-i", str(local_m3u8),
+            "-c", "copy",
+            "-bsf:a", "aac_adtstoasc",
+            "-movflags", "+faststart",
+            str(output_path),
+        ]
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_sec))
+        _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=180.0)
         if proc.returncode != 0:
-            err_txt = (stderr_bytes or b"").decode("utf-8", errors="ignore").strip()[-240:]
-            return False, f"ffmpeg код {proc.returncode}: {err_txt or 'ошибка загрузки HLS'}"
+            return False, _format_ffmpeg_error(stderr_bytes, proc.returncode)
         if not output_path.exists() or output_path.stat().st_size < 100_000:
-            return False, "Скачанный файл пустой или повреждён"
+            return False, "Локально собранный файл пустой или повреждён"
         return True, ""
-    except asyncio.TimeoutError:
-        if proc and proc.returncode is None:
-            try:
-                proc.kill()
-                await proc.wait()
-            except Exception:
-                pass
-        return False, f"Таймаут скачивания ({timeout_sec}с)"
     except asyncio.CancelledError:
         if proc and proc.returncode is None:
             try:
@@ -476,7 +625,96 @@ async def remux_hls_to_mp4(hls_url: str, output_path: Path, *, timeout_sec: int 
                     pass
         raise
     except Exception as exc:
-        return False, str(exc)[:240]
+        return False, f"HLS fallback: {str(exc)[:200]}"
+    finally:
+        shutil.rmtree(seg_dir, ignore_errors=True)
+
+
+async def remux_hls_to_mp4(hls_url: str, output_path: Path, *, timeout_sec: int = 900) -> tuple[bool, str]:
+    """
+    Download HLS (.m3u8) and losslessly remux to MP4 via `ffmpeg -c copy`.
+    Tries direct ffmpeg with browser headers (-icy 0, -seekable 0) first; if CDN rejects
+    ffmpeg's HTTP client (e.g. HTTP 400 Bad Request), falls back to aiohttp segment download
+    followed by offline ffmpeg remux.
+    """
+    if not _ffmpeg_available():
+        return False, "ffmpeg не установлен на сервере (пересоберите Docker или установите apt install ffmpeg)"
+    if not _is_safe_host_resolved(hls_url):
+        return False, "Небезопасный URL потока"
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if output_path.exists():
+            output_path.unlink()
+    except Exception:
+        pass
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-icy", "0",
+        "-seekable", "0",
+        "-user_agent", _BROWSER_UA,
+        "-headers", "Accept: */*\r\nReferer: https://aniliberty.top/\r\nOrigin: https://aniliberty.top\r\n",
+        "-allowed_extensions", "ALL",
+        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_delay_max", "5",
+        "-i", hls_url,
+        "-c", "copy",
+        "-bsf:a", "aac_adtstoasc",
+        "-movflags", "+faststart",
+        str(output_path),
+    ]
+    proc: asyncio.subprocess.Process | None = None
+    first_err = ""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_sec))
+        if proc.returncode == 0 and output_path.exists() and output_path.stat().st_size >= 100_000:
+            return True, ""
+        first_err = _format_ffmpeg_error(stderr_bytes, proc.returncode)
+    except asyncio.TimeoutError:
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        first_err = f"Таймаут скачивания ({timeout_sec}с)"
+    except asyncio.CancelledError:
+        if proc and proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        raise
+    except Exception as exc:
+        first_err = str(exc)[:220]
+
+    # Clean partial output before aiohttp fallback
+    try:
+        if output_path.exists():
+            output_path.unlink()
+    except Exception:
+        pass
+
+    logger.warning(f"Direct ffmpeg HLS failed ({first_err}); retrying via aiohttp segments fallback")
+    fb_ok, fb_err = await _download_hls_via_aiohttp(hls_url, output_path, timeout_sec=timeout_sec)
+    if fb_ok:
+        return True, ""
+    return False, f"{first_err} | {fb_err}"[:260]
 
 
 class AniLibertyManager:
@@ -1601,7 +1839,7 @@ class AniLibertyManager:
                             "retries": retries,
                             "updated_at": _utc_now_iso(),
                         }
-                        self.state["stats"]["last_error"] = f"{title_ru} #{ord_str}: {dl_err[:120]}"
+                        self.state["stats"]["last_error"] = f"{title_ru} #{ord_str}: {dl_err[:220]}"
                         self.save_state()
                         try:
                             if file_path.exists():
