@@ -1296,50 +1296,57 @@ class AniLibertyManager:
         *,
         bot_client: Any,
         anime_chat_id: int | None,
+        fallback_client: Any = None,
     ) -> tuple[bool, str]:
-        if not anime_chat_id or bot_client is None:
+        if not anime_chat_id or (bot_client is None and fallback_client is None):
             return False, "Не задана ANIME_FORUM_GROUP"
-        cand_ids: list[int] = []
-        if self.state.get("cloud_msg_id") and str(self.state["cloud_msg_id"]).isdigit():
-            cand_ids.append(int(self.state["cloud_msg_id"]))
-        try:
-            from telethon.tl.functions.channels import GetFullChannelRequest  # type: ignore
 
-            full = await asyncio.wait_for(bot_client(GetFullChannelRequest(int(anime_chat_id))), timeout=12.0)
-            pin_id = getattr(getattr(full, "full_chat", None), "pinned_msg_id", None)
-            if pin_id and int(pin_id) not in cand_ids:
-                cand_ids.insert(0, int(pin_id))
-        except Exception:
-            pass
-        try:
-            from telethon.tl.types import InputMessagePinned  # type: ignore
-
-            pin_msg = await asyncio.wait_for(
-                bot_client.get_messages(int(anime_chat_id), ids=InputMessagePinned()),
-                timeout=12.0,
-            )
-            if pin_msg and getattr(pin_msg, "id", None) and int(pin_msg.id) not in cand_ids:
-                cand_ids.insert(0, int(pin_msg.id))
-        except Exception:
-            pass
-
-        for mid in cand_ids:
+        clients_to_try = [c for c in (bot_client, fallback_client) if c is not None]
+        for cl in clients_to_try:
+            cand_ids: list[int] = []
+            if self.state.get("cloud_msg_id") and str(self.state["cloud_msg_id"]).isdigit():
+                cand_ids.append(int(self.state["cloud_msg_id"]))
             try:
-                msg = await asyncio.wait_for(bot_client.get_messages(int(anime_chat_id), ids=mid), timeout=15.0)
-                if not msg:
-                    continue
-                txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
-                if ANIME_CLOUD_STATE_MARKER not in txt or not getattr(msg, "media", None):
-                    continue
-                raw_bytes = await asyncio.wait_for(bot_client.download_media(msg, file=bytes), timeout=35.0)
-                if raw_bytes:
-                    stats = self.import_cloud_snapshot_bytes(raw_bytes, source_msg_id=int(msg.id))
-                    return True, (
-                        f"✅ Восстановлено из Telegram: релизов {stats['releases']}, "
-                        f"серий {stats['episodes']}, кодов {stats['codes']}"
-                    )
-            except Exception as e:
-                logger.warning(f"Anime cloud restore check on msg {mid} failed: {e}")
+                from telethon.tl.functions.channels import GetFullChannelRequest  # type: ignore
+
+                full = await asyncio.wait_for(cl(GetFullChannelRequest(int(anime_chat_id))), timeout=12.0)
+                pin_id = getattr(getattr(full, "full_chat", None), "pinned_msg_id", None)
+                if pin_id and int(pin_id) not in cand_ids:
+                    cand_ids.insert(0, int(pin_id))
+            except Exception:
+                pass
+            try:
+                from telethon.tl.types import InputMessagePinned  # type: ignore
+
+                pin_msg = await asyncio.wait_for(
+                    cl.get_messages(int(anime_chat_id), ids=InputMessagePinned()),
+                    timeout=12.0,
+                )
+                if pin_msg and getattr(pin_msg, "id", None) and int(pin_msg.id) not in cand_ids:
+                    cand_ids.insert(0, int(pin_msg.id))
+            except Exception:
+                pass
+
+            for mid in cand_ids:
+                try:
+                    msg = await asyncio.wait_for(cl.get_messages(int(anime_chat_id), ids=mid), timeout=15.0)
+                    if not msg:
+                        continue
+                    txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
+                    if ANIME_CLOUD_STATE_MARKER not in txt or not getattr(msg, "media", None):
+                        continue
+                    media_target = getattr(msg, "media", None) or msg
+                    raw_bytes = await asyncio.wait_for(cl.download_media(media_target, file=bytes), timeout=35.0)
+                    if not raw_bytes and media_target is not msg:
+                        raw_bytes = await asyncio.wait_for(cl.download_media(msg, file=bytes), timeout=35.0)
+                    if raw_bytes:
+                        stats = self.import_cloud_snapshot_bytes(raw_bytes, source_msg_id=int(msg.id))
+                        return True, (
+                            f"✅ Восстановлено из Telegram: релизов {stats['releases']}, "
+                            f"серий {stats['episodes']}, кодов {stats['codes']}"
+                        )
+                except Exception as e:
+                    logger.warning(f"Anime cloud restore check on msg {mid} failed: {e}")
         return False, "Облачный снимок не найден в закрепе ANIME_FORUM_GROUP"
 
     async def rescan_anime_group(
@@ -1367,14 +1374,14 @@ class AniLibertyManager:
             return res
 
         chat_id = int(anime_chat_id)
-        latest_snap: tuple[int, Any] | None = None
+        latest_snap: tuple[int, Any, Any] | None = None
 
         re_al = re.compile(r"#al(\d+)\b", re.IGNORECASE)
         re_ep = re.compile(r"\bs1e([0-9]+(?:\.[0-9]+)?)\b", re.IGNORECASE)
         re_an = re.compile(r"\bAN-(\d+)\b", re.IGNORECASE)
         re_q = re.compile(r"\b(1080|720|480)p\b", re.IGNORECASE)
 
-        def _process_msg(msg: Any) -> None:
+        def _process_msg(msg: Any, owner_client: Any = None) -> None:
             nonlocal latest_snap
             if not msg:
                 return
@@ -1389,8 +1396,8 @@ class AniLibertyManager:
 
             txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
             if ANIME_CLOUD_STATE_MARKER in txt and getattr(msg, "media", None):
-                if latest_snap is None or int(msg.id) > latest_snap[0]:
-                    latest_snap = (int(msg.id), msg)
+                if latest_snap is None or int(msg.id) >= latest_snap[0]:
+                    latest_snap = (int(msg.id), msg, owner_client)
                 return
 
             m_al = re_al.search(txt)
@@ -1449,7 +1456,6 @@ class AniLibertyManager:
             known_ids.append(int(self.state["cloud_msg_id"]))
 
         active_bot = bot_client
-        snap_client = bot_client
         if active_bot is not None:
             try:
                 from telethon.tl.functions.channels import GetFullChannelRequest  # type: ignore
@@ -1462,7 +1468,7 @@ class AniLibertyManager:
                     if pin_m:
                         p_txt = (getattr(pin_m, "raw_text", None) or getattr(pin_m, "text", None) or "")
                         if ANIME_CLOUD_STATE_MARKER in p_txt and getattr(pin_m, "media", None):
-                            latest_snap = (int(pin_m.id), pin_m)
+                            latest_snap = (int(pin_m.id), pin_m, active_bot)
             except Exception as pe:
                 logger.debug(f"rescan_anime_group pinned precheck: {pe}")
 
@@ -1499,7 +1505,7 @@ class AniLibertyManager:
                     if not msg:
                         continue
                     found_in_batch = True
-                    _process_msg(msg)
+                    _process_msg(msg, active_bot)
 
                 if found_in_batch:
                     empty_batches = 0
@@ -1524,16 +1530,14 @@ class AniLibertyManager:
                     bot_err = ""
                     if hasattr(fallback_client, "iter_messages"):
                         async for msg in fallback_client.iter_messages(chat_id, limit=None):
-                            _process_msg(msg)
-                        snap_client = fallback_client
+                            _process_msg(msg, fallback_client)
                     else:
                         msgs_fb = await asyncio.wait_for(
                             fallback_client.get_messages(chat_id, ids=list(range(1, max(max_known_id, 200) + 1))),
                             timeout=25.0,
                         )
                         for msg in (msgs_fb or []):
-                            _process_msg(msg)
-                        snap_client = fallback_client
+                            _process_msg(msg, fallback_client)
             except Exception as fbe:
                 fb_err = f"{type(fbe).__name__}: {str(fbe)[:180]}"
                 logger.warning(f"rescan_anime_group fallback_client failed: {fb_err}")
@@ -1544,17 +1548,44 @@ class AniLibertyManager:
             res["error"] = bot_err
 
         if latest_snap is not None:
-            try:
-                snap_bytes = await asyncio.wait_for(snap_client.download_media(latest_snap[1], file=bytes), timeout=35.0)
-                if not snap_bytes and snap_client is not active_bot and active_bot is not None:
-                    snap_bytes = await asyncio.wait_for(active_bot.download_media(latest_snap[1], file=bytes), timeout=35.0)
-                if snap_bytes:
-                    self.import_cloud_snapshot_bytes(snap_bytes, source_msg_id=latest_snap[0])
+            snap_id, snap_msg, snap_owner = latest_snap
+            snap_bytes = None
+            last_snap_err = ""
+            # 1) Try downloading directly via the exact client that owns snap_msg (using msg.media first to avoid PeerChannel refresh)
+            if snap_owner is not None:
+                try:
+                    media_obj = getattr(snap_msg, "media", None) or snap_msg
+                    snap_bytes = await asyncio.wait_for(snap_owner.download_media(media_obj, file=bytes), timeout=35.0)
+                    if not snap_bytes and media_obj is not snap_msg:
+                        snap_bytes = await asyncio.wait_for(snap_owner.download_media(snap_msg, file=bytes), timeout=35.0)
+                except Exception as se1:
+                    last_snap_err = f"{type(se1).__name__}: {str(se1)[:140]}"
+            # 2) Fallback: re-fetch the snapshot message on another client (never mix Message objects across clients)
+            if not snap_bytes:
+                for alt_cl in (active_bot, fallback_client):
+                    if alt_cl is None or alt_cl is snap_owner:
+                        continue
+                    try:
+                        fresh_msg = await asyncio.wait_for(alt_cl.get_messages(chat_id, ids=snap_id), timeout=15.0)
+                        if fresh_msg and getattr(fresh_msg, "media", None):
+                            media_obj = getattr(fresh_msg, "media", None) or fresh_msg
+                            snap_bytes = await asyncio.wait_for(alt_cl.download_media(media_obj, file=bytes), timeout=35.0)
+                            if not snap_bytes and media_obj is not fresh_msg:
+                                snap_bytes = await asyncio.wait_for(alt_cl.download_media(fresh_msg, file=bytes), timeout=35.0)
+                            if snap_bytes:
+                                break
+                    except Exception as se2:
+                        last_snap_err = f"{type(se2).__name__}: {str(se2)[:140]}"
+
+            if snap_bytes:
+                try:
+                    self.import_cloud_snapshot_bytes(snap_bytes, source_msg_id=snap_id)
                     res["snapshot"] = 1
-            except Exception as e:
-                logger.warning(f"rescan_anime_group snapshot import error: {e}")
-                if not res["error"]:
-                    res["error"] = f"Снимок: {type(e).__name__}: {str(e)[:140]}"
+                except Exception as ie:
+                    last_snap_err = f"{type(ie).__name__}: {str(ie)[:140]}"
+            if res["snapshot"] == 0 and last_snap_err and not res["error"]:
+                logger.warning(f"rescan_anime_group snapshot import error: {last_snap_err}")
+                res["error"] = f"Снимок: {last_snap_err}"
 
         self._topics_chat_id = chat_id
         self.save_topics_for_chat(chat_id)

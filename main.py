@@ -2503,7 +2503,10 @@ async def restore_site_cloud_state_from_telegram() -> tuple[bool, str]:
             txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
             if _SITE_CLOUD_STATE_MARKER not in txt or not getattr(msg, "media", None):
                 continue
-            raw_bytes = await asyncio.wait_for(bot.download_media(msg, file=bytes), timeout=35.0)
+            media_target = getattr(msg, "media", None) or msg
+            raw_bytes = await asyncio.wait_for(bot.download_media(media_target, file=bytes), timeout=35.0)
+            if not raw_bytes and media_target is not msg:
+                raw_bytes = await asyncio.wait_for(bot.download_media(msg, file=bytes), timeout=35.0)
             if raw_bytes:
                 st = _import_site_cloud_snapshot_bytes(raw_bytes, source_msg_id=int(msg.id))
                 return True, (
@@ -6880,6 +6883,7 @@ async def handle_anime_panel_command(event):
         ok_al, msg_al = await aniliberty_mgr.restore_cloud_snapshot(
             bot_client=bot,
             anime_chat_id=ANIME_FORUM_GROUP,
+            fallback_client=user_client,
         )
         _invalidate_all_runtime_caches()
         await st_msg.edit(
@@ -7923,7 +7927,11 @@ async def handle_backup_command(event):
         st_msg = await event.respond("☁️ <i>Восстанавливаю бэкапы сайта и аниме из Telegram...</i>", parse_mode="html")
         ok_st, msg_st = await restore_site_cloud_state_from_telegram()
         ok_al, msg_al = (
-            await aniliberty_mgr.restore_cloud_snapshot(bot_client=bot, anime_chat_id=ANIME_FORUM_GROUP)
+            await aniliberty_mgr.restore_cloud_snapshot(
+                bot_client=bot,
+                anime_chat_id=ANIME_FORUM_GROUP,
+                fallback_client=user_client,
+            )
             if ANIME_FORUM_GROUP
             else (False, "ANIME_FORUM_GROUP не задана")
         )
@@ -17598,6 +17606,7 @@ async def _bootstrap_telegram_clients() -> None:
                 ok_al, msg_al = await aniliberty_mgr.restore_cloud_snapshot(
                     bot_client=bot,
                     anime_chat_id=ANIME_FORUM_GROUP,
+                    fallback_client=user_client,
                 )
                 logger.info(f"Startup anime cloud restore: ok={ok_al} -> {msg_al}")
                 if not ok_al:
