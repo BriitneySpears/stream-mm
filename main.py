@@ -22,7 +22,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qsl, quote, urlparse
 
 import aiohttp
@@ -6036,7 +6036,95 @@ async def _auto_add_stream_bots_to_anime_group() -> tuple[bool, str]:
         lines.append(f"⚠️ Не удалось ({len(failed)}): " + ", ".join(html.escape(x) for x in failed))
     if not added and not skipped and not failed:
         lines.append("Нет доступных ботов.")
+    if added or skipped:
+        for w in _STREAM_WORKERS:
+            fmap = w.get("failed_upload_chats")
+            if isinstance(fmap, dict):
+                fmap.pop(ANIME_FORUM_GROUP, None)
     return bool(added or skipped), "\n".join(lines)
+
+
+_ANIME_UPLOAD_RR_IDX = 0
+
+
+def _build_anime_upload_workers(chat_id: int) -> list[dict[str, Any]]:
+    """
+    Build ordered upload candidate list for ANIME_FORUM_GROUP:
+    1) Ready STREAM_BOT_TOKEN_* workers not in cooldown or denied for chat_id,
+       rotated round-robin with idle bots (active_streams == 0) prioritized.
+    2) Main bot as final fallback.
+    """
+    global _ANIME_UPLOAD_RR_IDX
+    now = time.monotonic()
+    eligible: list[dict[str, Any]] = []
+    for w in _STREAM_WORKERS:
+        if not w.get("ready") or w.get("client") is None:
+            continue
+        if float(w.get("cooldown_until") or 0.0) > now:
+            continue
+        denied_map = w.get("failed_upload_chats") or {}
+        if float(denied_map.get(chat_id) or 0.0) > now:
+            continue
+        eligible.append(w)
+
+    if eligible:
+        eligible.sort(
+            key=lambda w: (
+                int(w.get("active_streams") or 0),
+                int(w.get("active_uploads") or 0),
+            )
+        )
+        min_load = (
+            int(eligible[0].get("active_streams") or 0),
+            int(eligible[0].get("active_uploads") or 0),
+        )
+        idle_group = [
+            w for w in eligible
+            if (int(w.get("active_streams") or 0), int(w.get("active_uploads") or 0)) == min_load
+        ]
+        busy_group = [
+            w for w in eligible
+            if (int(w.get("active_streams") or 0), int(w.get("active_uploads") or 0)) != min_load
+        ]
+        shift = _ANIME_UPLOAD_RR_IDX % len(idle_group)
+        _ANIME_UPLOAD_RR_IDX += 1
+        rotated = idle_group[shift:] + idle_group[:shift] + busy_group
+    else:
+        rotated = []
+
+    candidates: list[dict[str, Any]] = []
+    for w in rotated:
+        def _make_cbs(worker_ref: dict[str, Any]) -> tuple[Callable[[int], None], Callable[[], None], Callable[[int], None]]:
+            def _on_flood(wait_s: int) -> None:
+                until = time.monotonic() + min(max(5, int(wait_s) + 2), 600)
+                worker_ref["cooldown_until"] = max(float(worker_ref.get("cooldown_until") or 0.0), until)
+
+            def _on_denied() -> None:
+                worker_ref.setdefault("failed_upload_chats", {})[chat_id] = time.monotonic() + 1800.0
+
+            def _on_delta(delta: int) -> None:
+                cur = int(worker_ref.get("active_uploads") or 0) + int(delta)
+                worker_ref["active_uploads"] = max(0, cur)
+
+            return _on_flood, _on_denied, _on_delta
+
+        on_flood_cb, on_denied_cb, on_delta_cb = _make_cbs(w)
+        candidates.append({
+            "label": str(w.get("label") or w.get("username") or "stream"),
+            "client": w["client"],
+            "is_main": False,
+            "on_flood": on_flood_cb,
+            "on_chat_denied": on_denied_cb,
+            "on_active_delta": on_delta_cb,
+        })
+
+    if bot is not None:
+        candidates.append({
+            "label": "main",
+            "client": bot,
+            "is_main": True,
+        })
+    return candidates
 
 
 async def _notify_admin_anime(text_html: str) -> None:
@@ -6047,7 +6135,12 @@ async def _notify_admin_anime(text_html: str) -> None:
 
 
 async def _render_anime_panel(event, *, edit: bool = False) -> None:
-    txt = aniliberty_mgr.format_panel_text(anime_group=ANIME_FORUM_GROUP, anime_id_prefix=ANIME_ID_PREFIX)
+    pool_cnt = sum(1 for w in _STREAM_WORKERS if w.get("ready") and w.get("client") is not None)
+    txt = aniliberty_mgr.format_panel_text(
+        anime_group=ANIME_FORUM_GROUP,
+        anime_id_prefix=ANIME_ID_PREFIX,
+        upload_pool_count=pool_cnt,
+    )
     btns = _build_anime_panel_buttons()
     if edit:
         try:
@@ -6074,6 +6167,7 @@ async def _handle_anime_callback(event, data: str) -> None:
             bot_token=BOT_TOKEN,
             anime_id_prefix=ANIME_ID_PREFIX,
             notify_cb=_notify_admin_anime,
+            pick_upload_workers=_build_anime_upload_workers,
         )
         await event.answer(msg[:190], alert=not ok)
         await _render_anime_panel(event, edit=True)
@@ -6086,6 +6180,7 @@ async def _handle_anime_callback(event, data: str) -> None:
             bot_token=BOT_TOKEN,
             anime_id_prefix=ANIME_ID_PREFIX,
             notify_cb=_notify_admin_anime,
+            pick_upload_workers=_build_anime_upload_workers,
             retry_failed=True,
         )
         await event.answer(msg[:190], alert=not ok)
@@ -6105,6 +6200,7 @@ async def _handle_anime_callback(event, data: str) -> None:
             bot_token=BOT_TOKEN,
             anime_id_prefix=ANIME_ID_PREFIX,
             notify_cb=_notify_admin_anime,
+            pick_upload_workers=_build_anime_upload_workers,
         )
         await event.answer(msg[:190], alert=not ok)
         await _render_anime_panel(event, edit=True)
@@ -6285,6 +6381,7 @@ async def handle_anime_panel_command(event):
                 bot_token=BOT_TOKEN,
                 anime_id_prefix=ANIME_ID_PREFIX,
                 notify_cb=_notify_admin_anime,
+                pick_upload_workers=_build_anime_upload_workers,
                 target_release_id=int(rel["id"]),
             )
             msg_extra = f"\n\n{html.escape(start_msg)}"
@@ -6316,6 +6413,7 @@ async def handle_anime_panel_command(event):
             bot_token=BOT_TOKEN,
             anime_id_prefix=ANIME_ID_PREFIX,
             notify_cb=_notify_admin_anime,
+            pick_upload_workers=_build_anime_upload_workers,
         )
         await event.respond(msg)
     elif sub == "pause":
@@ -6328,6 +6426,7 @@ async def handle_anime_panel_command(event):
             bot_token=BOT_TOKEN,
             anime_id_prefix=ANIME_ID_PREFIX,
             notify_cb=_notify_admin_anime,
+            pick_upload_workers=_build_anime_upload_workers,
         )
         await event.respond(msg)
     elif sub == "stop":

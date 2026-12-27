@@ -552,6 +552,8 @@ class AniLibertyManager:
         self._stop_event = asyncio.Event()
         self._meta_sync_running = False
         self._catalog_lock = asyncio.Lock()
+        self._last_upload_worker: str = ""
+        self._upload_pool_size: int = 0
 
         self.load_all()
 
@@ -1331,6 +1333,7 @@ class AniLibertyManager:
         anime_id_prefix: str = "a",
         on_episode_uploaded: Optional[Callable[[int, str, int, int, str, int], Awaitable[None]]] = None,
         notify_cb: Optional[Callable[[str], Awaitable[None]]] = None,
+        pick_upload_workers: Optional[Callable[[int], list[dict[str, Any]]]] = None,
         target_release_id: int | None = None,
         retry_failed: bool = False,
     ) -> tuple[bool, str]:
@@ -1368,6 +1371,7 @@ class AniLibertyManager:
                 anime_id_prefix=anime_id_prefix,
                 on_episode_uploaded=on_episode_uploaded,
                 notify_cb=notify_cb,
+                pick_upload_workers=pick_upload_workers,
             )
         )
         return True, "▶️ Запущено скачивание в ANIME_FORUM_GROUP!"
@@ -1394,6 +1398,7 @@ class AniLibertyManager:
         anime_id_prefix: str = "a",
         on_episode_uploaded: Optional[Callable[[int, str, int, int, str, int], Awaitable[None]]] = None,
         notify_cb: Optional[Callable[[str], Awaitable[None]]] = None,
+        pick_upload_workers: Optional[Callable[[int], list[dict[str, Any]]]] = None,
     ) -> tuple[bool, str]:
         if self.is_sync_running() and not self._pause_event.is_set():
             self._pause_event.set()
@@ -1407,6 +1412,7 @@ class AniLibertyManager:
             anime_id_prefix=anime_id_prefix,
             on_episode_uploaded=on_episode_uploaded,
             notify_cb=notify_cb,
+            pick_upload_workers=pick_upload_workers,
         )
 
     def stop(self) -> tuple[bool, str]:
@@ -1473,6 +1479,7 @@ class AniLibertyManager:
         anime_id_prefix: str,
         on_episode_uploaded: Optional[Callable[[int, str, int, int, str, int], Awaitable[None]]],
         notify_cb: Optional[Callable[[str], Awaitable[None]]],
+        pick_upload_workers: Optional[Callable[[int], list[dict[str, Any]]]] = None,
     ) -> None:
         _TMP_DIR.mkdir(parents=True, exist_ok=True)
         try:
@@ -1647,8 +1654,41 @@ class AniLibertyManager:
                     upload_ok = False
                     sent_msg = None
                     upload_err = ""
-                    for attempt in range(3):
-                        try:
+                    uploaded_by = "main"
+                    _perm_markers = (
+                        "CHATADMINREQUIRED",
+                        "CHATWRITEFORBIDDEN",
+                        "USERNOTPARTICIPANT",
+                        "CHANNELPRIVATE",
+                        "PEERIDINVALID",
+                        "CHAT_ADMIN_REQUIRED",
+                        "CHAT_WRITE_FORBIDDEN",
+                        "USER_NOT_PARTICIPANT",
+                        "CHANNEL_PRIVATE",
+                        "PEER_ID_INVALID",
+                        "NOT_PARTICIPANT",
+                    )
+
+                    for attempt_round in range(3):
+                        raw_candidates = (
+                            pick_upload_workers(anime_chat_id)
+                            if callable(pick_upload_workers)
+                            else []
+                        )
+                        if not raw_candidates:
+                            raw_candidates = [{"label": "main", "client": bot_client, "is_main": True}]
+                        stream_cnt = sum(1 for c in raw_candidates if not c.get("is_main"))
+                        self._upload_pool_size = max(self._upload_pool_size, stream_cnt)
+
+                        min_flood_wait: int | None = None
+                        for cand in raw_candidates:
+                            w_client = cand.get("client")
+                            w_label = str(cand.get("label") or ("main" if cand.get("is_main") else "worker"))
+                            if w_client is None:
+                                continue
+                            on_delta = cand.get("on_active_delta")
+                            on_flood = cand.get("on_flood")
+                            on_denied = cand.get("on_chat_denied")
                             send_kw: dict[str, Any] = {
                                 "caption": caption,
                                 "parse_mode": "html",
@@ -1656,17 +1696,63 @@ class AniLibertyManager:
                             }
                             if topic_tid:
                                 send_kw["reply_to"] = topic_tid
-                            sent_msg = await bot_client.send_file(anime_chat_id, str(file_path), **send_kw)
-                            upload_ok = True
-                            break
-                        except Exception as ue:
-                            wait_s = getattr(ue, "seconds", None)
-                            if wait_s is not None:
-                                logger.warning(f"ANIME_FORUM_GROUP FloodWait {wait_s}s during upload")
-                                await asyncio.sleep(min(int(wait_s) + 2, 180))
+                            self.state["current_step"] = f"загружаю через {w_label} ({size_str}, {actual_q}p)"
+                            self.save_state()
+                            if callable(on_delta):
+                                try:
+                                    on_delta(1)
+                                except Exception:
+                                    pass
+                            try:
+                                sent_msg = await w_client.send_file(anime_chat_id, str(file_path), **send_kw)
+                                upload_ok = True
+                                uploaded_by = w_label
+                                self._last_upload_worker = w_label
+                                break
+                            except Exception as ue:
+                                wait_s = getattr(ue, "seconds", None)
+                                if wait_s is not None:
+                                    w_sec = max(1, int(wait_s))
+                                    if callable(on_flood):
+                                        try:
+                                            on_flood(w_sec)
+                                        except Exception:
+                                            pass
+                                    if min_flood_wait is None or w_sec < min_flood_wait:
+                                        min_flood_wait = w_sec
+                                    logger.warning(
+                                        f"ANIME_FORUM_GROUP FloodWait {w_sec}s on {w_label}, switching worker"
+                                    )
+                                    upload_err = f"FloodWait {w_sec}s ({w_label})"
+                                    continue
+                                err_name_up = type(ue).__name__.upper()
+                                err_txt_up = str(ue).upper()
+                                if any(m in err_name_up or m in err_txt_up for m in _perm_markers):
+                                    if callable(on_denied):
+                                        try:
+                                            on_denied()
+                                        except Exception:
+                                            pass
+                                    logger.warning(
+                                        f"ANIME_FORUM_GROUP worker {w_label} cannot post ({type(ue).__name__}), switching worker"
+                                    )
+                                    upload_err = f"{type(ue).__name__} ({w_label})"
+                                    continue
+                                upload_err = f"{w_label}: {str(ue)[:200]}"
+                                logger.warning(f"ANIME_FORUM_GROUP upload error on {w_label}: {ue}")
                                 continue
-                            upload_err = str(ue)[:220]
-                            await asyncio.sleep(3.0 * (attempt + 1))
+                            finally:
+                                if callable(on_delta):
+                                    try:
+                                        on_delta(-1)
+                                    except Exception:
+                                        pass
+                        if upload_ok:
+                            break
+                        if min_flood_wait is not None:
+                            await asyncio.sleep(min(min_flood_wait + 2, 180))
+                        else:
+                            await asyncio.sleep(3.0 * (attempt_round + 1))
 
                     # Delete temp file immediately after upload attempt
                     try:
@@ -1698,6 +1784,7 @@ class AniLibertyManager:
                         "size": file_size,
                         "size_str": size_str,
                         "title": title_ru,
+                        "uploaded_by": uploaded_by,
                         "updated_at": _utc_now_iso(),
                     }
                     self.state["failed_episodes"].pop(ep_key, None)
@@ -1768,7 +1855,13 @@ class AniLibertyManager:
     # ------------------------------------------------------------------
     # Admin status summary
     # ------------------------------------------------------------------
-    def format_panel_text(self, *, anime_group: int | None, anime_id_prefix: str = "a") -> str:
+    def format_panel_text(
+        self,
+        *,
+        anime_group: int | None,
+        anime_id_prefix: str = "a",
+        upload_pool_count: int | None = None,
+    ) -> str:
         mode = self.playback_mode
         st = str(self.state.get("status") or "idle")
         st_lbl = STATUS_LABELS.get(st, st)
@@ -1790,6 +1883,13 @@ class AniLibertyManager:
             else "⚠️ <b>НЕ ЗАДАНА</b> (укажите <code>ANIME_FORUM_GROUP</code>)"
         )
         ff_line = "✅ установлен" if _ffmpeg_available() else "⚠️ <b>не найден!</b>"
+        pool_cnt = upload_pool_count if upload_pool_count is not None else self._upload_pool_size
+        pool_line = (
+            f"<code>{pool_cnt}</code> stream-ботов + main"
+            + (f" (посл.: <code>{html_escape(self._last_upload_worker)}</code>)" if self._last_upload_worker else "")
+            if pool_cnt > 0
+            else "только main-бот"
+        )
 
         topics_ok = len(self.topics)
         lines = [
@@ -1802,6 +1902,7 @@ class AniLibertyManager:
             f"🎯 <b>Приоритет очереди:</b> <b>{prio_lbl}</b>",
             f"🗂 <b>Группа аниме:</b> {grp_line}",
             f"📁 <b>Темы в группе:</b> <code>{topics_ok}/{len(ANIME_DEFAULT_TOPICS)}</code>",
+            f"🤖 <b>Пул загрузки:</b> {pool_line}",
             f"🛠 <b>ffmpeg:</b> {ff_line}",
             "",
             "📊 <b>Прогресс:</b>",
