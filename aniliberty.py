@@ -1347,19 +1347,26 @@ class AniLibertyManager:
         *,
         bot_client: Any,
         anime_chat_id: int | None,
-    ) -> dict[str, int]:
+        fallback_client: Any = None,
+    ) -> dict[str, Any]:
         """
         Scan ANIME_FORUM_GROUP message history to recover topics, cloud backup snapshot,
         posters, AN-codes, and downloaded episodes directly from Telegram messages.
         """
-        res = {"topics": 0, "posters": 0, "episodes": 0, "snapshot": 0, "scanned": 0}
-        if not anime_chat_id or bot_client is None:
+        res: dict[str, Any] = {
+            "topics": 0,
+            "posters": 0,
+            "episodes": 0,
+            "snapshot": 0,
+            "scanned": 0,
+            "error": "",
+            "source": "bot",
+        }
+        if not anime_chat_id or (bot_client is None and fallback_client is None):
+            res["error"] = "Не задана ANIME_FORUM_GROUP или клиент Telegram"
             return res
 
         chat_id = int(anime_chat_id)
-        batch_size = 200
-        current_start = 1
-        empty_batches = 0
         latest_snap: tuple[int, Any] | None = None
 
         re_al = re.compile(r"#al(\d+)\b", re.IGNORECASE)
@@ -1367,95 +1374,187 @@ class AniLibertyManager:
         re_an = re.compile(r"\bAN-(\d+)\b", re.IGNORECASE)
         re_q = re.compile(r"\b(1080|720|480)p\b", re.IGNORECASE)
 
-        while True:
-            ids = list(range(current_start, current_start + batch_size))
-            try:
-                msgs = await asyncio.wait_for(bot_client.get_messages(chat_id, ids=ids), timeout=25.0)
-            except Exception as e:
-                wait_s = getattr(e, "seconds", None)
-                if wait_s is not None:
-                    await asyncio.sleep(min(int(wait_s) + 1, 60))
-                    continue
-                logger.warning(f"rescan_anime_group batch {current_start} failed: {e}")
-                break
+        def _process_msg(msg: Any) -> None:
+            nonlocal latest_snap
+            if not msg:
+                return
+            res["scanned"] += 1
 
-            found_in_batch = False
-            for msg in msgs:
-                if not msg:
-                    continue
-                found_in_batch = True
-                res["scanned"] += 1
+            action = getattr(msg, "action", None)
+            if action is not None and type(action).__name__ == "MessageActionTopicCreate":
+                t_title = (getattr(action, "title", None) or "").strip()
+                if t_title:
+                    self.topics[t_title] = int(msg.id)
+                    res["topics"] += 1
 
-                action = getattr(msg, "action", None)
-                if action is not None and type(action).__name__ == "MessageActionTopicCreate":
-                    t_title = (getattr(action, "title", None) or "").strip()
-                    if t_title:
-                        self.topics[t_title] = int(msg.id)
-                        res["topics"] += 1
-
-                txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
-                if ANIME_CLOUD_STATE_MARKER in txt and getattr(msg, "media", None):
+            txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
+            if ANIME_CLOUD_STATE_MARKER in txt and getattr(msg, "media", None):
+                if latest_snap is None or int(msg.id) > latest_snap[0]:
                     latest_snap = (int(msg.id), msg)
-                    continue
+                return
 
-                m_al = re_al.search(txt)
-                if not m_al:
-                    continue
-                rid = int(m_al.group(1))
-                rid_key = str(rid)
+            m_al = re_al.search(txt)
+            if not m_al:
+                return
+            rid = int(m_al.group(1))
+            rid_key = str(rid)
 
-                m_an = re_an.search(txt)
-                if m_an:
-                    an_num = int(m_an.group(1))
-                    if an_num > 0 and rid_key not in self.state["anime_id_map"]:
-                        self.state["anime_id_map"][rid_key] = an_num
-                        self._anime_num_to_rid[an_num] = rid
-                        if an_num >= int(self.state.get("next_anime_num") or 1):
-                            self.state["next_anime_num"] = an_num + 1
+            m_an = re_an.search(txt)
+            if m_an:
+                an_num = int(m_an.group(1))
+                if an_num > 0 and rid_key not in self.state["anime_id_map"]:
+                    self.state["anime_id_map"][rid_key] = an_num
+                    self._anime_num_to_rid[an_num] = rid
+                    if an_num >= int(self.state.get("next_anime_num") or 1):
+                        self.state["next_anime_num"] = an_num + 1
 
-                m_ep = re_ep.search(txt)
-                has_video = bool(getattr(msg, "video", None) or (getattr(msg, "document", None) and getattr(msg.document, "mime_type", "").startswith("video/")))
-                if m_ep and (has_video or getattr(msg, "media", None)):
-                    ord_str = m_ep.group(1)
-                    ep_key = f"{rid}:{ord_str}"
-                    if ep_key not in self.state["downloaded_episodes"]:
-                        mq = re_q.search(txt)
-                        q_val = mq.group(1) if mq else self.quality
-                        doc = getattr(getattr(msg, "media", None), "document", None)
-                        fsize = int(getattr(doc, "size", 0) or 0)
-                        r_to = getattr(msg, "reply_to", None)
-                        tid = getattr(r_to, "reply_to_top_id", None) or getattr(r_to, "reply_to_msg_id", None)
-                        self.state["downloaded_episodes"][ep_key] = {
-                            "msg_id": int(msg.id),
-                            "storage": "anime",
-                            "topic_id": int(tid) if tid else None,
-                            "quality": q_val,
-                            "size": fsize,
-                            "size_str": _format_bytes(fsize) if fsize else "",
-                            "title": "",
-                            "updated_at": _utc_now_iso(),
-                        }
-                        res["episodes"] += 1
-                elif getattr(msg, "photo", None) and rid_key not in self.state["poster_messages"]:
-                    self.state["poster_messages"][rid_key] = int(msg.id)
-                    res["posters"] += 1
+            m_ep = re_ep.search(txt)
+            doc_obj = getattr(getattr(msg, "media", None), "document", None) or getattr(msg, "document", None)
+            has_video = bool(getattr(msg, "video", None) or (doc_obj and str(getattr(doc_obj, "mime_type", "")).startswith("video/")))
+            if m_ep and (has_video or getattr(msg, "media", None)):
+                ord_str = m_ep.group(1)
+                ep_key = f"{rid}:{ord_str}"
+                if ep_key not in self.state["downloaded_episodes"]:
+                    mq = re_q.search(txt)
+                    q_val = mq.group(1) if mq else self.quality
+                    fsize = int(getattr(doc_obj, "size", 0) or 0)
+                    r_to = getattr(msg, "reply_to", None)
+                    tid = getattr(r_to, "reply_to_top_id", None) or getattr(r_to, "reply_to_msg_id", None)
+                    self.state["downloaded_episodes"][ep_key] = {
+                        "msg_id": int(msg.id),
+                        "storage": "anime",
+                        "topic_id": int(tid) if tid else None,
+                        "quality": q_val,
+                        "size": fsize,
+                        "size_str": _format_bytes(fsize) if fsize else "",
+                        "title": "",
+                        "updated_at": _utc_now_iso(),
+                    }
+                    res["episodes"] += 1
+            elif getattr(msg, "photo", None) and rid_key not in self.state["poster_messages"]:
+                self.state["poster_messages"][rid_key] = int(msg.id)
+                res["posters"] += 1
 
-            if found_in_batch:
-                empty_batches = 0
-            else:
-                empty_batches += 1
-                if empty_batches >= 3:
+        # 0) Check pinned snapshot first so we also discover pinned_msg_id as an upper bound
+        known_ids: list[int] = [
+            int(v) for v in self.topics.values() if str(v).isdigit()
+        ] + [
+            int(v.get("msg_id"))
+            for v in (self.state.get("downloaded_episodes") or {}).values()
+            if isinstance(v, dict) and str(v.get("msg_id") or "").isdigit()
+        ] + [
+            int(v) for v in (self.state.get("poster_messages") or {}).values() if str(v).isdigit()
+        ]
+        if self.state.get("cloud_msg_id") and str(self.state["cloud_msg_id"]).isdigit():
+            known_ids.append(int(self.state["cloud_msg_id"]))
+
+        active_bot = bot_client
+        snap_client = bot_client
+        if active_bot is not None:
+            try:
+                from telethon.tl.functions.channels import GetFullChannelRequest  # type: ignore
+
+                full = await asyncio.wait_for(active_bot(GetFullChannelRequest(chat_id)), timeout=12.0)
+                pin_id = getattr(getattr(full, "full_chat", None), "pinned_msg_id", None)
+                if pin_id and str(pin_id).isdigit():
+                    known_ids.append(int(pin_id))
+                    pin_m = await asyncio.wait_for(active_bot.get_messages(chat_id, ids=int(pin_id)), timeout=12.0)
+                    if pin_m:
+                        p_txt = (getattr(pin_m, "raw_text", None) or getattr(pin_m, "text", None) or "")
+                        if ANIME_CLOUD_STATE_MARKER in p_txt and getattr(pin_m, "media", None):
+                            latest_snap = (int(pin_m.id), pin_m)
+            except Exception as pe:
+                logger.debug(f"rescan_anime_group pinned precheck: {pe}")
+
+        max_known_id = max(known_ids, default=0)
+
+        # 1) Try bot_client scan in 100-message batches
+        bot_err = ""
+        if active_bot is not None:
+            target_entity: Any = chat_id
+            try:
+                if hasattr(active_bot, "get_input_entity"):
+                    target_entity = await asyncio.wait_for(active_bot.get_input_entity(chat_id), timeout=12.0)
+            except Exception as ee:
+                logger.debug(f"rescan_anime_group get_input_entity note: {ee}")
+
+            batch_size = 100
+            current_start = 1
+            empty_batches = 0
+            while True:
+                ids = list(range(current_start, current_start + batch_size))
+                try:
+                    msgs = await asyncio.wait_for(active_bot.get_messages(target_entity, ids=ids), timeout=25.0)
+                except Exception as e:
+                    wait_s = getattr(e, "seconds", None)
+                    if wait_s is not None:
+                        await asyncio.sleep(min(int(wait_s) + 1, 60))
+                        continue
+                    bot_err = f"{type(e).__name__}: {str(e)[:180]}"
+                    logger.warning(f"rescan_anime_group bot batch {current_start} failed: {bot_err}")
                     break
-            current_start += batch_size
+
+                found_in_batch = False
+                for msg in (msgs or []):
+                    if not msg:
+                        continue
+                    found_in_batch = True
+                    _process_msg(msg)
+
+                if found_in_batch:
+                    empty_batches = 0
+                else:
+                    empty_batches += 1
+                    if current_start > max_known_id and empty_batches >= 3:
+                        break
+                    if current_start >= 10000 and res["scanned"] == 0:
+                        break
+                current_start += batch_size
+
+        # 2) Fallback to user_client.iter_messages if bot_client failed or saw 0 messages
+        if res["scanned"] == 0 and fallback_client is not None:
+            try:
+                use_fb = True
+                if hasattr(fallback_client, "is_connected") and not fallback_client.is_connected():
+                    use_fb = False
+                if use_fb and hasattr(fallback_client, "is_user_authorized"):
+                    use_fb = bool(await asyncio.wait_for(fallback_client.is_user_authorized(), timeout=10.0))
+                if use_fb:
+                    res["source"] = "user"
+                    bot_err = ""
+                    if hasattr(fallback_client, "iter_messages"):
+                        async for msg in fallback_client.iter_messages(chat_id, limit=None):
+                            _process_msg(msg)
+                        snap_client = fallback_client
+                    else:
+                        msgs_fb = await asyncio.wait_for(
+                            fallback_client.get_messages(chat_id, ids=list(range(1, max(max_known_id, 200) + 1))),
+                            timeout=25.0,
+                        )
+                        for msg in (msgs_fb or []):
+                            _process_msg(msg)
+                        snap_client = fallback_client
+            except Exception as fbe:
+                fb_err = f"{type(fbe).__name__}: {str(fbe)[:180]}"
+                logger.warning(f"rescan_anime_group fallback_client failed: {fb_err}")
+                if not bot_err:
+                    bot_err = fb_err
+
+        if bot_err and res["scanned"] == 0:
+            res["error"] = bot_err
 
         if latest_snap is not None:
             try:
-                snap_bytes = await asyncio.wait_for(bot_client.download_media(latest_snap[1], file=bytes), timeout=35.0)
+                snap_bytes = await asyncio.wait_for(snap_client.download_media(latest_snap[1], file=bytes), timeout=35.0)
+                if not snap_bytes and snap_client is not active_bot and active_bot is not None:
+                    snap_bytes = await asyncio.wait_for(active_bot.download_media(latest_snap[1], file=bytes), timeout=35.0)
                 if snap_bytes:
                     self.import_cloud_snapshot_bytes(snap_bytes, source_msg_id=latest_snap[0])
                     res["snapshot"] = 1
             except Exception as e:
                 logger.warning(f"rescan_anime_group snapshot import error: {e}")
+                if not res["error"]:
+                    res["error"] = f"Снимок: {type(e).__name__}: {str(e)[:140]}"
 
         self._topics_chat_id = chat_id
         self.save_topics_for_chat(chat_id)

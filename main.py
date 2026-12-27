@@ -6716,17 +6716,21 @@ async def _handle_anime_callback(event, data: str) -> None:
         res = await aniliberty_mgr.rescan_anime_group(
             bot_client=bot,
             anime_chat_id=ANIME_FORUM_GROUP,
+            fallback_client=user_client,
         )
         if not aniliberty_mgr.catalog and not aniliberty_mgr.is_meta_sync_running():
             asyncio.create_task(aniliberty_mgr.sync_metadata_catalog())
         _invalidate_all_runtime_caches()
+        total_dl = len(aniliberty_mgr.state.get("downloaded_episodes") or {})
+        err_line = f"\n⚠️ <b>Причина сбоя:</b> <code>{html.escape(str(res['error']))}</code>" if res.get("error") else ""
+        hdr = "⚠️ <b>Сканирование ANIME_FORUM_GROUP завершилось с предупреждением</b>" if res.get("error") else "✅ <b>Сканирование ANIME_FORUM_GROUP завершено!</b>"
         await st_m.edit(
-            f"✅ <b>Сканирование ANIME_FORUM_GROUP завершено!</b>\n"
-            f"• Проверено сообщений: <code>{res['scanned']}</code>\n"
-            f"• Найдено серий: <code>{res['episodes']}</code>\n"
+            f"{hdr}\n"
+            f"• Проверено сообщений: <code>{res['scanned']}</code> (через <code>{res.get('source', 'bot')}</code>)\n"
+            f"• Найдено новых серий: <code>{res['episodes']}</code> (всего в базе: <code>{total_dl}</code>)\n"
             f"• Найдено постеров: <code>{res['posters']}</code>\n"
             f"• Тем найдено: <code>{res['topics']}</code>\n"
-            f"• Облачный снимок загружен: <code>{'да' if res['snapshot'] else 'нет'}</code>",
+            f"• Облачный снимок загружен: <code>{'да' if res['snapshot'] else 'нет'}</code>{err_line}",
             parse_mode="html",
         )
         await _render_anime_panel(event, edit=True)
@@ -6891,17 +6895,21 @@ async def handle_anime_panel_command(event):
         res = await aniliberty_mgr.rescan_anime_group(
             bot_client=bot,
             anime_chat_id=ANIME_FORUM_GROUP,
+            fallback_client=user_client,
         )
         if not aniliberty_mgr.catalog and not aniliberty_mgr.is_meta_sync_running():
             asyncio.create_task(aniliberty_mgr.sync_metadata_catalog())
         _invalidate_all_runtime_caches()
+        total_dl = len(aniliberty_mgr.state.get("downloaded_episodes") or {})
+        err_line = f"\n⚠️ <b>Причина сбоя:</b> <code>{html.escape(str(res['error']))}</code>" if res.get("error") else ""
+        hdr = "⚠️ <b>Скан ANIME_FORUM_GROUP завершился с предупреждением</b>" if res.get("error") else "✅ <b>Скан ANIME_FORUM_GROUP завершён!</b>"
         await st_msg.edit(
-            f"✅ <b>Скан ANIME_FORUM_GROUP завершён!</b>\n"
-            f"• Проверено сообщений: <code>{res['scanned']}</code>\n"
-            f"• Найдено серий: <code>{res['episodes']}</code>\n"
+            f"{hdr}\n"
+            f"• Проверено сообщений: <code>{res['scanned']}</code> (через <code>{res.get('source', 'bot')}</code>)\n"
+            f"• Найдено новых серий: <code>{res['episodes']}</code> (всего в базе: <code>{total_dl}</code>)\n"
             f"• Найдено постеров: <code>{res['posters']}</code>\n"
             f"• Тем: <code>{res['topics']}</code>\n"
-            f"• Снимок: <code>{'да' if res['snapshot'] else 'нет'}</code>",
+            f"• Снимок: <code>{'да' if res['snapshot'] else 'нет'}</code>{err_line}",
             parse_mode="html",
         )
         return
@@ -17596,6 +17604,7 @@ async def _bootstrap_telegram_clients() -> None:
                     rescan_stats = await aniliberty_mgr.rescan_anime_group(
                         bot_client=bot,
                         anime_chat_id=ANIME_FORUM_GROUP,
+                        fallback_client=user_client,
                     )
                     logger.info(f"Startup anime group rescan complete: {rescan_stats}")
                 aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
