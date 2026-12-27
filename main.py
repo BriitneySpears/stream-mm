@@ -20,6 +20,7 @@ import random
 import re
 import secrets
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import parse_qsl, quote, urlparse
@@ -72,6 +73,13 @@ from developer_api import (
 )
 from tmdb import TmdbClient, parse_tmdb_id
 from watch_party import WatchPartyManager
+from aniliberty import (
+    ANIME_DEFAULT_TOPICS,
+    AniLibertyManager,
+    MODE_LABELS as ANIME_MODE_LABELS,
+    PRIORITY_LABELS as ANIME_PRIORITY_LABELS,
+    parse_aniliberty_identifier,
+)
 
 load_dotenv(override=True)
 
@@ -96,6 +104,11 @@ FORUM_GROUP_RAW = os.environ.get("FORUM_GROUP", "").strip()
 PUBLIC_CHANNEL_RAW = os.environ.get("PUBLIC_CHANNEL", "").strip()
 ID_PREFIX = os.environ.get("ID_PREFIX", "br").strip() or "br"
 FORUM_ID_PREFIX = os.environ.get("FORUM_ID_PREFIX", "g").strip() or "g"
+ANIME_FORUM_GROUP_RAW = os.environ.get("ANIME_FORUM_GROUP", "").strip()
+ANIME_ID_PREFIX = os.environ.get("ANIME_ID_PREFIX", "a").strip() or "a"
+ANIME_DEFAULT_MODE = os.environ.get("ANIME_DEFAULT_MODE", "aniliberty").strip().lower() or "aniliberty"
+ANIME_DEFAULT_QUALITY = os.environ.get("ANIME_DEFAULT_QUALITY", "1080").strip() or "1080"
+ANILIBERTY_API_BASE = os.environ.get("ANILIBERTY_API_BASE", "").strip()
 BRAND_FOOTER = os.environ.get("BRAND_FOOTER", "").strip()
 SITE_URL = os.environ.get("SITE_URL", "").strip()
 SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
@@ -265,15 +278,37 @@ if FORUM_GROUP and FORUM_ID_PREFIX.lower() == ID_PREFIX.lower():
     )
     FORUM_ID_PREFIX = "g" if ID_PREFIX.lower() != "g" else "f"
 
+ANIME_FORUM_GROUP: int | None = None
+if ANIME_FORUM_GROUP_RAW:
+    try:
+        ANIME_FORUM_GROUP = parse_channel_id(ANIME_FORUM_GROUP_RAW, "ANIME_FORUM_GROUP")
+    except ValueError:
+        logger.warning(f"Invalid ANIME_FORUM_GROUP '{ANIME_FORUM_GROUP_RAW}', ignoring anime forum storage.")
+
+if ANIME_ID_PREFIX.lower() in (ID_PREFIX.lower(), FORUM_ID_PREFIX.lower()):
+    for _cand_pref in ("a", "an", "al", "z"):
+        if _cand_pref not in (ID_PREFIX.lower(), FORUM_ID_PREFIX.lower()):
+            ANIME_ID_PREFIX = _cand_pref
+            break
+
+if ANIME_FORUM_GROUP and (ANIME_FORUM_GROUP == BIN_CHANNEL or (FORUM_GROUP and ANIME_FORUM_GROUP == FORUM_GROUP)):
+    logger.error(
+        "ANIME_FORUM_GROUP must be a SEPARATE group from BIN_CHANNEL and FORUM_GROUP to guarantee isolation! Disabling ANIME_FORUM_GROUP."
+    )
+    ANIME_FORUM_GROUP = None
+
 logger.info("Configuration Loaded:")
 logger.info(f"  FQDN: {FQDN}")
 logger.info(f"  BIN_CHANNEL: {BIN_CHANNEL} (legacy prefix={ID_PREFIX})")
 if FORUM_GROUP:
     logger.info(f"  FORUM_GROUP: {FORUM_GROUP} (new uploads prefix={FORUM_ID_PREFIX})")
+if ANIME_FORUM_GROUP:
+    logger.info(f"  ANIME_FORUM_GROUP: {ANIME_FORUM_GROUP} (isolated anime prefix={ANIME_ID_PREFIX})")
 if PUBLIC_CHANNEL:
     logger.info(f"  PUBLIC_CHANNEL: {PUBLIC_CHANNEL}")
 logger.info(f"  ID_PREFIX: {ID_PREFIX}")
 logger.info(f"  FORUM_ID_PREFIX: {FORUM_ID_PREFIX}")
+logger.info(f"  ANIME_ID_PREFIX: {ANIME_ID_PREFIX}")
 logger.info(f"  PORT: {PORT}")
 if SOURCE_BOT:
     logger.info(f"  SOURCE_BOT: @{SOURCE_BOT.lstrip('@')}")
@@ -473,7 +508,12 @@ KP_TEXT_RE = re.compile(r"\bkp(\d+)\b", re.IGNORECASE)
 IMDB_TEXT_RE = re.compile(r"\b(tt\d{6,10})\b", re.IGNORECASE)
 
 def make_storage_key(storage: str, msg_id: int) -> str:
-    st = "forum" if storage == "forum" else "bin"
+    if storage == "forum":
+        st = "forum"
+    elif storage == "anime":
+        st = "anime"
+    else:
+        st = "bin"
     return f"{st}:{int(msg_id)}"
 
 def parse_storage_token(raw_id: str) -> tuple[str, int]:
@@ -481,12 +521,18 @@ def parse_storage_token(raw_id: str) -> tuple[str, int]:
     Parse (storage, message_id) from tokens like:
       - 501 / 501.mp4 / br501 -> ('bin', 501)
       - g12 / g12.mp4        -> ('forum', 12)
+      - a12 / a12.mp4        -> ('anime', 12)
     """
     value = raw_id.strip()
     value = re.sub(r"\.(?:mp4|m4v|mov|webm|mkv)$", "", value, flags=re.IGNORECASE)
     low = value.lower()
+    a_pref = ANIME_ID_PREFIX.lower()
     f_pref = FORUM_ID_PREFIX.lower()
     b_pref = ID_PREFIX.lower()
+    if a_pref and a_pref not in (b_pref, f_pref) and low.startswith(a_pref):
+        candidate = value[len(a_pref):]
+        if candidate.isdigit() and int(candidate) > 0:
+            return "anime", int(candidate)
     if f_pref and f_pref != b_pref and low.startswith(f_pref):
         candidate = value[len(f_pref):]
         if candidate.isdigit() and int(candidate) > 0:
@@ -505,17 +551,23 @@ def parse_storage_key(key: str | int) -> tuple[str, int]:
     s = str(key).strip()
     if ":" in s:
         st, mid_s = s.split(":", 1)
-        if st in ("bin", "forum") and mid_s.isdigit():
+        if st in ("bin", "forum", "anime") and mid_s.isdigit():
             return st, int(mid_s)
     return parse_storage_token(s)
 
 def get_chat_for_storage(storage: str) -> int:
     if storage == "forum" and FORUM_GROUP:
         return FORUM_GROUP
+    if storage == "anime" and ANIME_FORUM_GROUP:
+        return ANIME_FORUM_GROUP
     return BIN_CHANNEL
 
 def get_prefix_for_storage(storage: str) -> str:
-    return FORUM_ID_PREFIX if storage == "forum" else ID_PREFIX
+    if storage == "forum":
+        return FORUM_ID_PREFIX
+    if storage == "anime":
+        return ANIME_ID_PREFIX
+    return ID_PREFIX
 
 def build_code_id(storage: str, msg_id: int) -> str:
     return f"{get_prefix_for_storage(storage)}{int(msg_id)}"
@@ -523,11 +575,15 @@ def build_code_id(storage: str, msg_id: int) -> str:
 def build_stream_path(storage: str, msg_id: int) -> str:
     if storage == "forum":
         return f"/stream/{FORUM_ID_PREFIX}{int(msg_id)}"
+    if storage == "anime":
+        return f"/stream/{ANIME_ID_PREFIX}{int(msg_id)}"
     return f"/stream/{int(msg_id)}"
 
 def build_watch_path(storage: str, msg_id: int) -> str:
     if storage == "forum":
         return f"/watch/{FORUM_ID_PREFIX}{int(msg_id)}"
+    if storage == "anime":
+        return f"/watch/{ANIME_ID_PREFIX}{int(msg_id)}"
     return f"/watch/{int(msg_id)}"
 
 def extract_storage_from_url(url: str) -> tuple[str, int] | None:
@@ -751,6 +807,15 @@ def _invalidate_all_runtime_caches() -> None:
         rebuild_kp_stream_index()
     except Exception:
         pass
+
+# Isolated AniLiberty manager (strictly 2 modes: aniliberty | telegram)
+aniliberty_mgr = AniLibertyManager(
+    api_base=ANILIBERTY_API_BASE,
+    default_mode=ANIME_DEFAULT_MODE,
+    default_quality=ANIME_DEFAULT_QUALITY,
+    on_catalog_changed=_invalidate_all_runtime_caches,
+)
+aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
 
 CATALOG_FILE = "catalog.json"
 
@@ -2096,7 +2161,11 @@ def rebuild_kp_stream_index() -> None:
                     IMDB_STREAM_INDEX[iid] = s_key
 
 def build_stream_token(storage: str, msg_id: int) -> str:
-    return f"{FORUM_ID_PREFIX}{int(msg_id)}" if storage == "forum" else str(int(msg_id))
+    if storage == "forum":
+        return f"{FORUM_ID_PREFIX}{int(msg_id)}"
+    if storage == "anime":
+        return f"{ANIME_ID_PREFIX}{int(msg_id)}"
+    return str(int(msg_id))
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2731,6 +2800,22 @@ def _build_site_catalog_items(
                 "seasons": seasons_list,
             }
         )
+
+    if kp_id_filter is None and tmdb_id_filter is None and not clean_imdb_filter:
+        try:
+            anime_items = aniliberty_mgr.build_site_items(
+                anime_id_prefix=ANIME_ID_PREFIX,
+                is_purged_fn=is_purged_media,
+                type_filter=type_filter,
+                bot_id_filter=bot_id_filter,
+                stream_id_filter=stream_id_filter,
+                since_iso=since_iso,
+                anime_group_configured=bool(ANIME_FORUM_GROUP),
+            )
+            if anime_items:
+                items.extend(anime_items)
+        except Exception as ae:
+            logger.warning(f"AniLiberty catalog merge error: {ae}")
 
     items.sort(key=lambda it: (it.get("updated_at") or "", str(it.get("bot_id") or "")), reverse=True)
     return items
@@ -5772,6 +5857,507 @@ async def handle_callbacks(event):
         await _handle_purge_callback(event, data)
         return
 
+    if data.startswith("anime:"):
+        if event.sender_id != ADMIN_ID:
+            await event.answer("Доступно только владельцу.", alert=True)
+            return
+        await _handle_anime_callback(event, data)
+        return
+
+def _build_anime_panel_buttons() -> list[list[Any]]:
+    mode = aniliberty_mgr.playback_mode
+    st = str(aniliberty_mgr.state.get("status") or "idle")
+    qual = aniliberty_mgr.quality
+    prio = aniliberty_mgr.priority
+    failed_cnt = len(aniliberty_mgr.state.get("failed_episodes") or {})
+
+    rows: list[list[Any]] = []
+    # Playback controls row
+    if aniliberty_mgr.is_sync_running() and st == "running":
+        rows.append([
+            Button.inline("⏸ Пауза", b"anime:pause"),
+            Button.inline("⏹ Остановить", b"anime:stop"),
+        ])
+    elif st == "paused":
+        rows.append([
+            Button.inline("▶️ Продолжить", b"anime:resume"),
+            Button.inline("⏹ Остановить", b"anime:stop"),
+        ])
+    else:
+        rows.append([
+            Button.inline("▶️ Запустить скачивание", b"anime:start"),
+        ])
+
+    # Source mode switcher row (NO hybrid — strictly AniLiberty vs our Telegram group)
+    if mode == "aniliberty":
+        rows.append([
+            Button.inline("📦 Переключить на наш Telegram", b"anime:mode_ask:telegram"),
+        ])
+    else:
+        rows.append([
+            Button.inline("🌐 Вернуть AniLiberty (их сайт)", b"anime:mode_ask:aniliberty"),
+        ])
+
+    # Quality & priority rows
+    rows.append([
+        Button.inline(f"{'✅ ' if qual == '1080' else ''}1080p", b"anime:q:1080"),
+        Button.inline(f"{'✅ ' if qual == '720' else ''}720p", b"anime:q:720"),
+    ])
+    rows.append([
+        Button.inline(f"{'✅ ' if prio == 'popular' else ''}Популярные", b"anime:prio:popular"),
+        Button.inline(f"{'✅ ' if prio == 'ongoing' else ''}Онгоинги", b"anime:prio:ongoing"),
+        Button.inline(f"{'✅ ' if prio == 'recent' else ''}Свежие", b"anime:prio:recent"),
+    ])
+    rows.append([
+        Button.inline("🔄 Обновить список AniLiberty", b"anime:meta"),
+        Button.inline("🗂 Темы в группе", b"anime:topics"),
+    ])
+    if _STREAM_WORKERS or _STREAM_BOT_TOKEN_ENTRIES:
+        rows.append([
+            Button.inline("🤖 Добавить stream-ботов в группу", b"anime:add_bots"),
+        ])
+    last_row: list[Any] = [Button.inline("📊 Обновить статус", b"anime:refresh")]
+    if failed_cnt > 0:
+        last_row.insert(0, Button.inline(f"🔁 Повторить ошибки ({failed_cnt})", b"anime:retry"))
+    rows.append(last_row)
+    return rows
+
+
+async def _auto_add_stream_bots_to_anime_group() -> tuple[bool, str]:
+    """Use user_client (USER_SESSION_STRING) to add all STREAM_BOT_TOKEN_* workers as minimal-right admins in ANIME_FORUM_GROUP."""
+    if not ANIME_FORUM_GROUP:
+        return False, "⚠️ Сначала укажите <code>ANIME_FORUM_GROUP</code> в переменных окружения."
+
+    usernames: list[tuple[str, str]] = []
+    for w in _STREAM_WORKERS:
+        uname = str(w.get("username") or "").strip().lstrip("@")
+        lbl = str(w.get("label") or uname or "worker")
+        if uname:
+            usernames.append((lbl, uname))
+
+    if not usernames:
+        return False, "ℹ️ Нет подключённых stream-ботов (<code>STREAM_BOT_TOKEN_*</code>) для добавления."
+
+    def _fallback_links_text(reason: str) -> str:
+        lines = [
+            f"⚠️ <b>Не удалось добавить автоматически:</b> {html.escape(reason)}",
+            "",
+            "👇 <b>Добавьте stream-ботов вручную в 1 клик</b> (выберите вашу группу аниме):",
+        ]
+        for lbl, uname in usernames:
+            lines.append(
+                f"• {html.escape(lbl)} (@{html.escape(uname)}) — "
+                f"<a href=\"https://t.me/{quote(uname)}?startgroup=true&amp;admin=pin_messages\">Добавить в группу</a>"
+            )
+        return "\n".join(lines)
+
+    if not user_client:
+        return False, _fallback_links_text("USER_SESSION_STRING не настроен")
+
+    try:
+        if not user_client.is_connected():
+            await asyncio.wait_for(user_client.connect(), timeout=15.0)
+        if not await asyncio.wait_for(user_client.is_user_authorized(), timeout=12.0):
+            return False, _fallback_links_text("USER_SESSION_STRING не авторизован")
+    except Exception as e:
+        return False, _fallback_links_text(f"ошибка подключения user_client: {e}")
+
+    from telethon.tl.functions.channels import EditAdminRequest, InviteToChannelRequest
+    from telethon.tl.types import ChatAdminRights
+
+    try:
+        target_entity = await user_client.get_input_entity(ANIME_FORUM_GROUP)
+    except Exception as e:
+        return False, _fallback_links_text(f"user-аккаунт не видит группу {ANIME_FORUM_GROUP}: {e}")
+
+    # Minimal rights needed so worker bots are admins in the group and can read/stream messages safely
+    minimal_rights = ChatAdminRights(
+        change_info=False,
+        post_messages=True,
+        edit_messages=False,
+        delete_messages=False,
+        ban_users=False,
+        invite_users=False,
+        pin_messages=True,
+        add_admins=False,
+        anonymous=False,
+        manage_call=False,
+        other=True,
+        manage_topics=False,
+    )
+
+    added: list[str] = []
+    skipped: list[str] = []
+    failed: list[str] = []
+
+    for lbl, uname in usernames:
+        try:
+            bot_entity = await user_client.get_input_entity(uname)
+            try:
+                await user_client(EditAdminRequest(target_entity, bot_entity, minimal_rights, rank="stream"))
+                added.append(f"@{uname}")
+            except UserNotParticipantError:
+                await user_client(InviteToChannelRequest(target_entity, [bot_entity]))
+                await asyncio.sleep(0.6)
+                await user_client(EditAdminRequest(target_entity, bot_entity, minimal_rights, rank="stream"))
+                added.append(f"@{uname}")
+            except Exception as inner_e:
+                err_name = type(inner_e).__name__
+                err_s = str(inner_e)
+                if "USER_ALREADY_PARTICIPANT" in err_s.upper() or "not modified" in err_s.lower():
+                    skipped.append(f"@{uname}")
+                elif "CHAT_ADMIN_REQUIRED" in err_s.upper() or "RIGHT_FORBIDDEN" in err_s.upper():
+                    return False, _fallback_links_text("у вашего USER_SESSION_STRING аккаунта нет права добавлять админов в ANIME_FORUM_GROUP")
+                else:
+                    # Try invite first if EditAdmin failed for another reason
+                    try:
+                        await user_client(InviteToChannelRequest(target_entity, [bot_entity]))
+                        await asyncio.sleep(0.6)
+                        await user_client(EditAdminRequest(target_entity, bot_entity, minimal_rights, rank="stream"))
+                        added.append(f"@{uname}")
+                    except FloodWaitError as fw:
+                        await asyncio.sleep(min(int(fw.seconds) + 1, 30))
+                        failed.append(f"@{uname} (FloodWait {fw.seconds}s)")
+                    except Exception:
+                        failed.append(f"@{uname} ({err_name})")
+            await asyncio.sleep(0.9)
+        except FloodWaitError as fw:
+            await asyncio.sleep(min(int(fw.seconds) + 1, 30))
+            failed.append(f"@{uname} (FloodWait {fw.seconds}s)")
+        except Exception as e:
+            failed.append(f"@{uname} ({type(e).__name__})")
+
+    lines = [f"🤖 <b>Stream-боты в ANIME_FORUM_GROUP</b> (<code>{ANIME_FORUM_GROUP}</code>):"]
+    if added:
+        lines.append(f"✅ Добавлены / обновлены ({len(added)}): " + ", ".join(html.escape(x) for x in added))
+    if skipped:
+        lines.append(f"ℹ️ Уже в группе ({len(skipped)}): " + ", ".join(html.escape(x) for x in skipped))
+    if failed:
+        lines.append(f"⚠️ Не удалось ({len(failed)}): " + ", ".join(html.escape(x) for x in failed))
+    if not added and not skipped and not failed:
+        lines.append("Нет доступных ботов.")
+    return bool(added or skipped), "\n".join(lines)
+
+
+async def _notify_admin_anime(text_html: str) -> None:
+    try:
+        await bot.send_message(ADMIN_ID, text_html, parse_mode="html")
+    except Exception as e:
+        logger.debug(f"Anime admin notify error: {e}")
+
+
+async def _render_anime_panel(event, *, edit: bool = False) -> None:
+    txt = aniliberty_mgr.format_panel_text(anime_group=ANIME_FORUM_GROUP, anime_id_prefix=ANIME_ID_PREFIX)
+    btns = _build_anime_panel_buttons()
+    if edit:
+        try:
+            await event.edit(txt, parse_mode="html", buttons=btns)
+            return
+        except MessageNotModifiedError:
+            return
+        except Exception:
+            pass
+    await event.respond(txt, parse_mode="html", buttons=btns)
+
+
+async def _handle_anime_callback(event, data: str) -> None:
+    action = data[len("anime:"):]
+    if action == "refresh":
+        await event.answer("Обновлено")
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "start":
+        ok, msg = aniliberty_mgr.start_sync(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+            anime_id_prefix=ANIME_ID_PREFIX,
+            notify_cb=_notify_admin_anime,
+        )
+        await event.answer(msg[:190], alert=not ok)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "retry":
+        ok, msg = aniliberty_mgr.start_sync(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+            anime_id_prefix=ANIME_ID_PREFIX,
+            notify_cb=_notify_admin_anime,
+            retry_failed=True,
+        )
+        await event.answer(msg[:190], alert=not ok)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "pause":
+        ok, msg = aniliberty_mgr.pause()
+        await event.answer(msg[:190], alert=not ok)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "resume":
+        ok, msg = aniliberty_mgr.resume(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+            anime_id_prefix=ANIME_ID_PREFIX,
+            notify_cb=_notify_admin_anime,
+        )
+        await event.answer(msg[:190], alert=not ok)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "stop":
+        ok, msg = aniliberty_mgr.stop()
+        await event.answer(msg[:190], alert=not ok)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action.startswith("q:"):
+        q = action[2:]
+        try:
+            aniliberty_mgr.set_quality(q)
+            await event.answer(f"Качество: {q}p")
+        except ValueError:
+            await event.answer("Неверное качество", alert=True)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action.startswith("prio:"):
+        p = action[5:]
+        try:
+            aniliberty_mgr.set_priority(p)
+            await event.answer(f"Приоритет: {ANIME_PRIORITY_LABELS.get(p, p)}")
+        except ValueError:
+            await event.answer("Неверный приоритет", alert=True)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action.startswith("mode_ask:"):
+        target_mode = action.split(":", 1)[1]
+        done_eps = len(aniliberty_mgr.state.get("downloaded_episodes") or {})
+        total_eps = aniliberty_mgr.get_total_known_episodes()
+        if target_mode == "telegram":
+            if not ANIME_FORUM_GROUP:
+                await event.answer("Сначала укажите ANIME_FORUM_GROUP в переменных!", alert=True)
+                return
+            warn_txt = (
+                "📦 <b>Переключить аниме на наш Telegram?</b>\n\n"
+                f"Сейчас в <code>ANIME_FORUM_GROUP</code> скачано: <code>{done_eps}</code> / <code>{total_eps}</code> серий.\n"
+                "После переключения ссылки на сайт AniLiberty <b>отключатся</b>, и на сайте будут играть "
+                "только серии, загруженные в вашу Telegram-группу."
+            )
+            btns = [
+                [Button.inline("✅ Да, включить наш Telegram", b"anime:mode_set:telegram")],
+                [Button.inline("✖️ Отмена", b"anime:refresh")],
+            ]
+        else:
+            warn_txt = (
+                "🌐 <b>Вернуть показ с сайта AniLiberty?</b>\n\n"
+                "Аниме снова будет играть напрямую с HLS-серверов AniLiberty (1080p/720p/480p).\n"
+                "Уже скачанные серии в <code>ANIME_FORUM_GROUP</code> никуда не удаляются."
+            )
+            btns = [
+                [Button.inline("✅ Да, вернуть AniLiberty", b"anime:mode_set:aniliberty")],
+                [Button.inline("✖️ Отмена", b"anime:refresh")],
+            ]
+        await event.answer()
+        try:
+            await event.edit(warn_txt, parse_mode="html", buttons=btns)
+        except Exception:
+            await event.respond(warn_txt, parse_mode="html", buttons=btns)
+        return
+
+    if action.startswith("mode_set:"):
+        target_mode = action.split(":", 1)[1]
+        if target_mode == "telegram" and not ANIME_FORUM_GROUP:
+            await event.answer("ANIME_FORUM_GROUP не задана!", alert=True)
+            return
+        try:
+            aniliberty_mgr.set_playback_mode(target_mode)
+            _invalidate_all_runtime_caches()
+            await event.answer(f"Источник: {ANIME_MODE_LABELS.get(target_mode, target_mode)}", alert=True)
+        except ValueError:
+            await event.answer("Неверный режим", alert=True)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "topics":
+        if not ANIME_FORUM_GROUP:
+            await event.answer("Укажите ANIME_FORUM_GROUP в переменных окружения!", alert=True)
+            return
+        await event.answer("Проверяю и создаю темы...")
+        topics = await aniliberty_mgr.ensure_anime_topics(
+            bot_client=bot,
+            chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+        )
+        summary = "\n".join(
+            f"• {name}: {'✅ <code>' + str(topics[name]) + '</code>' if name in topics else '❌ ' + html.escape(aniliberty_mgr.get_topic_error(name) or 'ошибка')}"
+            for name in ANIME_DEFAULT_TOPICS
+        )
+        await event.respond(
+            f"🗂 <b>Темы в ANIME_FORUM_GROUP</b> (<code>{ANIME_FORUM_GROUP}</code>):\n{summary}",
+            parse_mode="html",
+        )
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "add_bots":
+        await event.answer("Добавляю stream-ботов в ANIME_FORUM_GROUP...")
+        _, res_html = await _auto_add_stream_bots_to_anime_group()
+        await event.respond(res_html, parse_mode="html", link_preview=False)
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "meta":
+        if aniliberty_mgr.is_meta_sync_running():
+            await event.answer("Обновление уже идёт!", alert=True)
+            return
+        await event.answer("Запущено обновление списка AniLiberty...")
+
+        async def _run_meta_bg():
+            cnt, err = await aniliberty_mgr.sync_metadata_catalog()
+            if err and cnt == 0:
+                await _notify_admin_anime(f"❌ Не удалось обновить каталог AniLiberty: <code>{html.escape(err)}</code>")
+            else:
+                await _notify_admin_anime(
+                    f"✅ <b>Каталог AniLiberty обновлён!</b>\n"
+                    f"Релизов в базе: <code>{len(aniliberty_mgr.catalog)}</code>\n"
+                    f"Серий доступно: <code>{aniliberty_mgr.get_total_known_episodes()}</code>"
+                )
+
+        asyncio.create_task(_run_meta_bg())
+        await _render_anime_panel(event, edit=True)
+        return
+
+    await event.answer()
+
+
+@bot.on(events.NewMessage(pattern=r"^/(?:anime|aniliberty|anime_panel)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
+async def handle_anime_panel_command(event):
+    if not is_owner(event):
+        return
+    raw = (event.raw_text or "").strip()
+    parts = raw.split(maxsplit=2)
+    sub = parts[1].lower() if len(parts) > 1 else ""
+    arg = parts[2].strip() if len(parts) > 2 else ""
+
+    if sub in ("meta", "sync_meta", "update"):
+        if aniliberty_mgr.is_meta_sync_running():
+            await event.respond("⏳ Обновление каталога AniLiberty уже идёт.")
+            return
+        st_msg = await event.respond("🔄 <i>Обновляю список релизов с AniLiberty API...</i>", parse_mode="html")
+        cnt, err = await aniliberty_mgr.sync_metadata_catalog()
+        if err and cnt == 0:
+            await st_msg.edit(f"❌ Ошибка: <code>{html.escape(err)}</code>", parse_mode="html")
+        else:
+            await st_msg.edit(
+                f"✅ <b>Каталог AniLiberty обновлён!</b>\n"
+                f"Релизов: <code>{len(aniliberty_mgr.catalog)}</code>\n"
+                f"Серий: <code>{aniliberty_mgr.get_total_known_episodes()}</code>",
+                parse_mode="html",
+            )
+        return
+
+    if sub in ("add", "get") and arg:
+        mapped_rid = aniliberty_mgr.resolve_release_id_by_code(arg)
+        ident = str(mapped_rid) if mapped_rid is not None else parse_aniliberty_identifier(arg)
+        if not ident:
+            await event.respond("⚠️ Укажите ID (`AN-000001` или номер), alias или ссылку AniLiberty/AniLibria.")
+            return
+        st_msg = await event.respond(f"🔍 <i>Загружаю релиз</i> <code>{html.escape(ident)}</code>...", parse_mode="html")
+        rel, err = await aniliberty_mgr.fetch_release(ident)
+        if not rel:
+            await st_msg.edit(f"❌ Не найдено: <code>{html.escape(err)}</code>", parse_mode="html")
+            return
+        anime_code = aniliberty_mgr.get_anime_code(int(rel["id"]))
+        aniliberty_mgr.state["target_release_id"] = int(rel["id"])
+        aniliberty_mgr.save_state()
+        msg_extra = ""
+        if ANIME_FORUM_GROUP:
+            ok, start_msg = aniliberty_mgr.start_sync(
+                bot_client=bot,
+                anime_chat_id=ANIME_FORUM_GROUP,
+                bot_token=BOT_TOKEN,
+                anime_id_prefix=ANIME_ID_PREFIX,
+                notify_cb=_notify_admin_anime,
+                target_release_id=int(rel["id"]),
+            )
+            msg_extra = f"\n\n{html.escape(start_msg)}"
+        await st_msg.edit(
+            f"✅ <b>Добавлено:</b> {html.escape(str(rel['title']))} (<code>{anime_code}</code>, {len(rel.get('episodes') or [])} сер.){msg_extra}",
+            parse_mode="html",
+        )
+        return
+
+    if sub == "mode" and arg.lower() in ("aniliberty", "telegram"):
+        target = arg.lower()
+        if target == "telegram" and not ANIME_FORUM_GROUP:
+            await event.respond("⚠️ Сначала укажите <code>ANIME_FORUM_GROUP</code> в переменных окружения.", parse_mode="html")
+            return
+        aniliberty_mgr.set_playback_mode(target)
+        _invalidate_all_runtime_caches()
+        await event.respond(f"✅ Режим аниме переключён на: <b>{ANIME_MODE_LABELS[target]}</b>", parse_mode="html")
+        return
+
+    if sub == "quality" and arg in ("1080", "720"):
+        aniliberty_mgr.set_quality(arg)
+        await event.respond(f"✅ Качество скачивания аниме: <code>{arg}p</code>", parse_mode="html")
+        return
+
+    if sub == "start":
+        _, msg = aniliberty_mgr.start_sync(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+            anime_id_prefix=ANIME_ID_PREFIX,
+            notify_cb=_notify_admin_anime,
+        )
+        await event.respond(msg)
+    elif sub == "pause":
+        _, msg = aniliberty_mgr.pause()
+        await event.respond(msg)
+    elif sub == "resume":
+        _, msg = aniliberty_mgr.resume(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+            anime_id_prefix=ANIME_ID_PREFIX,
+            notify_cb=_notify_admin_anime,
+        )
+        await event.respond(msg)
+    elif sub == "stop":
+        _, msg = aniliberty_mgr.stop()
+        await event.respond(msg)
+    elif sub == "add_bots":
+        st_msg = await event.respond("🤖 <i>Добавляю stream-ботов в ANIME_FORUM_GROUP...</i>", parse_mode="html")
+        _, res_html = await _auto_add_stream_bots_to_anime_group()
+        await st_msg.edit(res_html, parse_mode="html", link_preview=False)
+        return
+    elif sub == "topics":
+        if not ANIME_FORUM_GROUP:
+            await event.respond("⚠️ Укажите <code>ANIME_FORUM_GROUP</code> в переменных окружения.", parse_mode="html")
+            return
+        topics = await aniliberty_mgr.ensure_anime_topics(
+            bot_client=bot,
+            chat_id=ANIME_FORUM_GROUP,
+            bot_token=BOT_TOKEN,
+        )
+        lines = [f"🗂 <b>Темы в ANIME_FORUM_GROUP</b> (<code>{ANIME_FORUM_GROUP}</code>):"]
+        for name in ANIME_DEFAULT_TOPICS:
+            if name in topics:
+                lines.append(f"• {name}: ✅ <code>{topics[name]}</code>")
+            else:
+                lines.append(f"• {name}: ❌ {html.escape(aniliberty_mgr.get_topic_error(name) or 'ошибка')}")
+        await event.respond("\n".join(lines), parse_mode="html")
+        return
+
+    await _render_anime_panel(event, edit=False)
+
 @bot.on(events.NewMessage(pattern=r"^/start(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
 async def handle_start(event):
     """Welcome handler + anti-bot verification + deep-link video delivery."""
@@ -5867,6 +6453,7 @@ async def handle_start(event):
         "• `/regrab <название или kpID>` — удалить старые серии из хранилищ и перезагрузить сериал заново\n"
         "• `/sync_site [dry]` — принудительно отправить весь каталог (с KP/TMDB/IMDb ID) на сайт по Webhook\n"
         "• `/intro` — загрузить, включить/выключить или удалить интро-заставку перед фильмами\n"
+        "• `/anime` — панель управления AniLiberty (источник AniLiberty/Telegram, 1080p/720p, пауза/стоп/продолжить, темы)\n"
         "• `/sub`, `/pro`, `/business` — выдать, продлить или снять API-подписку (Pro / Business / Free)\n"
         "• `/health` — проверить состояние бота"
     )
@@ -9999,8 +10586,13 @@ def _parse_purge_identifiers(raw_query: str) -> dict[str, Any]:
         out["numeric_ambiguous"] = num
         return out
 
-    # Check prefixed storage code (e.g. br2454, g123, kn-000001)
+    # Check prefixed storage code (e.g. br2454, g123, kn-000001, AN-000001)
     if len(q.split()) == 1:
+        if tok_low.startswith("an-"):
+            an_rid = aniliberty_mgr.resolve_release_id_by_code(tok_low)
+            if an_rid is not None:
+                out["storage_key"] = f"al:{an_rid}"
+                return out
         norm_tok = re.sub(r"^kn-0*", "", tok_low) if tok_low.startswith("kn-") else tok_low
         try:
             st, mid = parse_storage_token(norm_tok)
@@ -12696,6 +13288,8 @@ async def handle_stream(request, override_message_id: str | None = None, embed_a
 
     if storage == "forum" and not FORUM_GROUP:
         return web.Response(status=404, headers=common_cors, text="Forum storage is not configured")
+    if storage == "anime" and not ANIME_FORUM_GROUP:
+        return web.Response(status=404, headers=common_cors, text="Anime forum storage is not configured")
 
     s_key = make_storage_key(storage, msg_id)
     if is_purged_media(s_key=s_key, kp_id=stream_kp_id, imdb_id=(CATALOG.get(s_key) or {}).get("imdb_id")):
@@ -13066,6 +13660,8 @@ async def handle_watch(request):
 
     if storage == "forum" and not FORUM_GROUP:
         return web.Response(status=404, content_type="text/html", charset="utf-8", text="<h2>Хранилище FORUM_GROUP не настроено</h2>")
+    if storage == "anime" and not ANIME_FORUM_GROUP:
+        return web.Response(status=404, content_type="text/html", charset="utf-8", text="<h2>Хранилище ANIME_FORUM_GROUP не настроено</h2>")
 
     s_key = make_storage_key(storage, msg_id)
     if is_purged_media(s_key=s_key, kp_id=kp_id, imdb_id=(CATALOG.get(s_key) or {}).get("imdb_id")):
@@ -14136,7 +14732,19 @@ async def handle_miniapp_catalog(request):
         bool(intro_payload),
     )
     turnstile_active = _is_turnstile_active(request)
-    cache_key = ("v10", _catalog_version, _title_extras_version, len(CATALOG), len(DISABLED_IDS), MINIAPP_SHORT_NAME, intro_sig, TURNSTILE_SITE_KEY if turnstile_active else "", bool(REQUIRE_AUTH_TO_WATCH))
+    cache_key = (
+        "v11",
+        _catalog_version,
+        _title_extras_version,
+        aniliberty_mgr.version,
+        aniliberty_mgr.playback_mode,
+        len(CATALOG),
+        len(DISABLED_IDS),
+        MINIAPP_SHORT_NAME,
+        intro_sig,
+        TURNSTILE_SITE_KEY if turnstile_active else "",
+        bool(REQUIRE_AUTH_TO_WATCH),
+    )
     if not search_q and not type_filter:
         if _MINIAPP_CATALOG_CACHE["key"] != cache_key or not _MINIAPP_CATALOG_CACHE["raw"]:
             all_items = _build_site_catalog_items(include_unbound=True)
@@ -14179,6 +14787,9 @@ async def handle_miniapp_catalog(request):
                         f"kp{kid} {kid}" if kid else "",
                         f"tmdb{tid} {tid}" if tid else "",
                         str(it.get("imdb_id") or ""),
+                        str(it.get("anime_id") or ""),
+                        str(it.get("bot_id") or ""),
+                        str(it.get("code") or ""),
                         str(it.get("director") or ""),
                         " ".join(it.get("genres") or []),
                         cast_txt,
@@ -15342,7 +15953,7 @@ async def handle_developer_page(request):
 
 def _strip_video_urls_for_meta(item: dict[str, Any]) -> dict[str, Any]:
     """Return a clean metadata-only copy of a catalog item with zero video stream URLs."""
-    _video_keys = ("url", "stream_url", "embed_url")
+    _video_keys = ("url", "stream_url", "embed_url", "qualities", "hls_url")
 
     def _clean_obj(obj: dict[str, Any]) -> dict[str, Any]:
         c = dict(obj)
@@ -15924,28 +16535,42 @@ async def handle_embed_player(request):
             if raw_tracks:
                 for t_idx, tr in enumerate(raw_tracks):
                     sid = str(tr.get("stream_id") or "")
-                    if not sid:
+                    tr_url_raw = str(tr.get("url") or "").strip()
+                    tr_is_hls = bool(tr.get("is_hls") or ".m3u8" in tr_url_raw.lower())
+                    if tr_is_hls and tr_url_raw.startswith(("https://", "http://")):
+                        s_url = tr_url_raw
+                    elif sid:
+                        s_tok, _ = dev_api.create_embed_stream_token(stream_id=sid, key_id=key_id, net_hash=net_hash)
+                        s_url = f"/embed-stream/{s_tok}"
+                    else:
                         continue
-                    s_tok, _ = dev_api.create_embed_stream_token(stream_id=sid, key_id=key_id, net_hash=net_hash)
-                    s_url = f"/embed-stream/{s_tok}"
                     tracks_js.append({
                         "label": str(tr.get("label") or ("English" if tr.get("lang") == "en" else "Русский")),
                         "lang": str(tr.get("lang") or "ru"),
                         "url": s_url,
+                        "is_hls": tr_is_hls,
                     })
                     if (not initial_stream_url and not forced_sid) or (forced_sid and sid == forced_sid):
                         initial_stream_url = s_url
                         initial_s, initial_e, initial_t = s_idx, e_idx, t_idx
             else:
                 sid = str(ep.get("stream_id") or "")
-                if sid:
+                ep_url_raw = str(ep.get("url") or "").strip()
+                ep_is_hls = bool(ep.get("is_hls") or ".m3u8" in ep_url_raw.lower())
+                if ep_is_hls and ep_url_raw.startswith(("https://", "http://")):
+                    s_url = ep_url_raw
+                elif sid:
                     s_tok, _ = dev_api.create_embed_stream_token(stream_id=sid, key_id=key_id, net_hash=net_hash)
                     s_url = f"/embed-stream/{s_tok}"
+                else:
+                    s_url = ""
+                if s_url:
                     lang = str(ep.get("lang") or "ru")
                     tracks_js.append({
                         "label": "English" if lang == "en" else "Русский",
                         "lang": lang,
                         "url": s_url,
+                        "is_hls": ep_is_hls,
                     })
                     if (not initial_stream_url and not forced_sid) or (forced_sid and sid == forced_sid):
                         initial_stream_url = s_url
@@ -16036,17 +16661,51 @@ async def handle_embed_player(request):
       vid.addEventListener("play", wake);
       vid.addEventListener("pause", function(){{ clearTimeout(idleTimer); wrap.classList.remove("idle"); }});
 
+      var _hlsInst = null;
+      var _hlsLoading = false;
+      function _isHlsUrl(u){{ return /\.m3u8(?:[?#]|$)/i.test(String(u || "")); }}
+      function _destroyHls(){{ if (_hlsInst){{ try{{ _hlsInst.destroy(); }}catch(e){{}} _hlsInst = null; }} }}
+      function _ensureHlsLib(cb){{
+        if (window.Hls) return cb(window.Hls);
+        if (_hlsLoading) return setTimeout(function(){{ _ensureHlsLib(cb); }}, 120);
+        _hlsLoading = true;
+        var s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+        s.async = true;
+        s.onload = function(){{ _hlsLoading = false; cb(window.Hls || null); }};
+        s.onerror = function(){{ _hlsLoading = false; cb(null); }};
+        document.head.appendChild(s);
+      }}
       function setSrc(url, keepTime){{
         var resume = keepTime ? vid.currentTime : 0;
         var wasPlaying = !vid.paused;
+        _destroyHls();
+        var afterAttach = function(){{
+          if (resume > 1) {{
+            var onReady = function(){{ try{{ vid.currentTime = resume; }}catch(e){{}} }};
+            vid.addEventListener("loadedmetadata", onReady, {{once:true}});
+            vid.addEventListener("canplay", onReady, {{once:true}});
+          }}
+          if (wasPlaying || keepTime) {{ vid.play().catch(function(){{}}); }}
+        }};
+        if (_isHlsUrl(url) && !vid.canPlayType("application/vnd.apple.mpegurl")) {{
+          _ensureHlsLib(function(HlsLib){{
+            if (HlsLib && HlsLib.isSupported()) {{
+              _hlsInst = new HlsLib({{ enableWorker: true }});
+              _hlsInst.loadSource(url);
+              _hlsInst.attachMedia(vid);
+              _hlsInst.on(HlsLib.Events.MANIFEST_PARSED, afterAttach);
+            }} else {{
+              vid.src = url;
+              vid.load();
+              afterAttach();
+            }}
+          }});
+          return;
+        }}
         vid.src = url;
         vid.load();
-        if (resume > 1) {{
-          var onReady = function(){{ try{{ vid.currentTime = resume; }}catch(e){{}} }};
-          vid.addEventListener("loadedmetadata", onReady, {{once:true}});
-          vid.addEventListener("canplay", onReady, {{once:true}});
-        }}
-        if (wasPlaying || keepTime) {{ vid.play().catch(function(){{}}); }}
+        afterAttach();
       }}
 
       function renderSelectors(){{
@@ -16316,6 +16975,18 @@ async def _bootstrap_telegram_clients() -> None:
         except Exception as te:
             logger.warning(f"Failed ensuring FORUM_GROUP topics at startup: {te}")
 
+    if ANIME_FORUM_GROUP:
+        try:
+            aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
+            a_topics = await aniliberty_mgr.ensure_anime_topics(
+                bot_client=bot,
+                chat_id=ANIME_FORUM_GROUP,
+                bot_token=BOT_TOKEN,
+            )
+            logger.info(f"ANIME_FORUM_GROUP topics ready (isolated): {a_topics}")
+        except Exception as ate:
+            logger.warning(f"Failed ensuring ANIME_FORUM_GROUP topics at startup: {ate}")
+
 
 _WORKER_SESSIONS_FILE = "stream_worker_sessions.json"
 
@@ -16456,6 +17127,7 @@ async def main():
             grabber.stop_event.set()
             grabber.current_task.cancel()
         await watch_party.close_all()
+        await aniliberty_mgr.close()
         await dev_api.close()
         await runner.cleanup()
         await auth_manager.close()

@@ -9143,6 +9143,67 @@
         }
       }
 
+      let _kpHlsInstance = null;
+      let _kpHlsLoading = false;
+      function isHlsStreamUrl(url) {
+        return /\.m3u8(?:[?#]|$)/i.test(String(url || ""));
+      }
+      function destroyHlsPlayer() {
+        if (_kpHlsInstance) {
+          try { _kpHlsInstance.destroy(); } catch (e) {}
+          _kpHlsInstance = null;
+        }
+      }
+      function ensureHlsJsLoaded(cb) {
+        if (window.Hls) return cb(window.Hls);
+        if (_kpHlsLoading) {
+          setTimeout(function () { ensureHlsJsLoaded(cb); }, 120);
+          return;
+        }
+        _kpHlsLoading = true;
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+        s.async = true;
+        s.onload = function () { _kpHlsLoading = false; cb(window.Hls || null); };
+        s.onerror = function () { _kpHlsLoading = false; cb(null); };
+        document.head.appendChild(s);
+      }
+      function setVideoSource(video, url, onReady) {
+        if (!video) return;
+        destroyHlsPlayer();
+        if (url && isHlsStreamUrl(url) && !video.canPlayType("application/vnd.apple.mpegurl")) {
+          ensureHlsJsLoaded(function (HlsLib) {
+            if (video.getAttribute("data-src") !== url) return;
+            if (HlsLib && HlsLib.isSupported()) {
+              _kpHlsInstance = new HlsLib({ enableWorker: true });
+              _kpHlsInstance.loadSource(url);
+              _kpHlsInstance.attachMedia(video);
+              _kpHlsInstance.on(HlsLib.Events.MANIFEST_PARSED, function () {
+                if (typeof onReady === "function") onReady();
+              });
+              _kpHlsInstance.on(HlsLib.Events.ERROR, function (_ev, data) {
+                if (data && data.fatal) {
+                  if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
+                    try { _kpHlsInstance.startLoad(); } catch (e) {}
+                  } else if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+                    try { _kpHlsInstance.recoverMediaError(); } catch (e) {}
+                  } else {
+                    destroyHlsPlayer();
+                    showPlayerError("Не удалось загрузить HLS-поток AniLiberty.");
+                  }
+                }
+              });
+            } else {
+              video.src = url;
+              if (typeof onReady === "function") onReady();
+            }
+          });
+          return;
+        }
+        video.src = url;
+        if (typeof onReady === "function") onReady();
+      }
+
       function formatDurationShort(sec) {
         const s = Math.max(0, Math.floor(sec || 0));
         const h = Math.floor(s / 3600);
@@ -11611,6 +11672,7 @@
         savePlaybackProgress();
         clearIntroPlaybackState();
         try {
+          destroyHlsPlayer();
           video.pause();
           video.removeAttribute("src");
           video.removeAttribute("data-src");
@@ -12399,7 +12461,12 @@
               hidePlayerOverlay();
               showPlayerLoading("Подключение видеопотока...");
               video.setAttribute("data-src", streamUrl);
-              video.src = streamUrl;
+              setVideoSource(video, streamUrl, function () {
+                if (autoplay && state.detailStageMode === "player" && video.getAttribute("data-src") === streamUrl) {
+                  const hp = video.play();
+                  if (hp && typeof hp.catch === "function") hp.catch(function () {});
+                }
+              });
               if (item.poster) {
                 video.poster = item.poster;
               } else {
@@ -12479,7 +12546,12 @@
         hidePlayerOverlay();
         showPlayerLoading("Запуск фильма...");
         video.setAttribute("data-src", pending.streamUrl);
-        video.src = pending.streamUrl;
+        setVideoSource(video, pending.streamUrl, function () {
+          if (shouldAutoPlay !== false && state.detailStageMode === "player" && video.getAttribute("data-src") === pending.streamUrl) {
+            const hp = video.play();
+            if (hp && typeof hp.catch === "function") hp.catch(function () {});
+          }
+        });
         if (pending.poster) {
           video.poster = pending.poster;
         } else {
@@ -12538,10 +12610,13 @@
           if (mStream) streamId = decodeURIComponent(mStream[1]);
         }
         let watchUrl = "";
-        if (streamId) {
-          watchUrl = window.location.origin + "/watch/" + encodeURIComponent(streamId);
-        } else if (normUrl && normUrl.indexOf("/stream/") !== -1) {
-          watchUrl = normUrl.replace("/stream/", "/watch/");
+        const isExternalHls = Boolean(curTrack.is_hls || isHlsStreamUrl(normUrl) || /^al\d+e/i.test(streamId));
+        if (!isExternalHls) {
+          if (streamId) {
+            watchUrl = window.location.origin + "/watch/" + encodeURIComponent(streamId);
+          } else if (normUrl && normUrl.indexOf("/stream/") !== -1) {
+            watchUrl = normUrl.replace("/stream/", "/watch/");
+          }
         }
         const filmToken = getFilmShareToken(item, curEp);
         let siteFilmUrl = window.location.origin + getSeoPathFor(item, curSeason);
@@ -12549,10 +12624,14 @@
           siteFilmUrl = window.location.origin + "/?id=" + encodeURIComponent(filmToken);
         }
         let startParam = "";
-        if (streamId) {
-          startParam = /^g\d+$/i.test(streamId)
-            ? ("v_forum_" + streamId.replace(/^g/i, ""))
-            : ("v_bin_" + streamId.replace(/\D/g, ""));
+        if (streamId && !isExternalHls) {
+          if (/^g\d+$/i.test(streamId)) {
+            startParam = "v_forum_" + streamId.replace(/^g/i, "");
+          } else if (/^a\d+$/i.test(streamId)) {
+            startParam = "v_anime_" + streamId.replace(/^a/i, "");
+          } else {
+            startParam = "v_bin_" + streamId.replace(/\D/g, "");
+          }
         } else if (item.kp_id) {
           startParam = "kp_" + item.kp_id;
         } else if (item.imdb_id) {
@@ -14337,10 +14416,11 @@
           showPlayerLoading("Переподключение потока...");
           setTimeout(function () {
             if (state.detailStageMode !== "player" || videoEl.getAttribute("data-src") !== curSrc) return;
-            videoEl.src = curSrc;
-            armStreamWatchdog();
-            const rp = videoEl.play();
-            if (rp && typeof rp.catch === "function") rp.catch(function () {});
+            setVideoSource(videoEl, curSrc, function () {
+              armStreamWatchdog();
+              const rp = videoEl.play();
+              if (rp && typeof rp.catch === "function") rp.catch(function () {});
+            });
           }, 1500);
           return;
         }

@@ -333,6 +333,12 @@ def serialize_public_title(item: dict[str, Any], *, include_player_hint: bool = 
         "seasons": seasons_out,
         "updated_at": item.get("updated_at"),
     }
+    if item.get("source"):
+        out["source"] = item.get("source")
+    if item.get("anime_id"):
+        out["anime_id"] = item.get("anime_id")
+    if item.get("is_ongoing") is not None:
+        out["is_ongoing"] = bool(item.get("is_ongoing"))
     if include_player_hint and title_id:
         out["player_endpoint"] = f"{base_url}/api/v1/titles/{title_id}/player" if base_url else f"/api/v1/titles/{title_id}/player"
     return out
