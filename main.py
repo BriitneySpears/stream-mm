@@ -53,6 +53,8 @@ except ImportError:
 
 from grabber import (
     CATEGORY_TO_TOPIC,
+    EXPORT_FILE as GRABBER_EXPORT_FILE,
+    GRABBED_FILE as GRABBER_GRABBED_FILE,
     GrabberManager,
     _detect_category,
     _extract_document_filename,
@@ -630,6 +632,7 @@ def save_disabled_ids(ids: set[str]) -> None:
     try:
         with open(DISABLED_FILE, "w", encoding="utf-8") as f:
             json.dump(sorted(ids), f)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {DISABLED_FILE}: {e}")
 
@@ -687,6 +690,7 @@ def save_purged_data() -> None:
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, PURGED_FILE)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {PURGED_FILE}: {e}")
 
@@ -854,8 +858,48 @@ def save_catalog(catalog: dict[str, dict]) -> None:
     try:
         with open(CATALOG_FILE, "w", encoding="utf-8") as f:
             json.dump(dict(sorted(catalog.items())), f, ensure_ascii=False, indent=2)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {CATALOG_FILE}: {e}")
+
+_SITE_CLOUD_STATE_MARKER = "KINOPLUS_SITE_CLOUD_STATE"
+SITE_CLOUD_META_FILE = "site_cloud_meta.json"
+_SITE_CLOUD_META: dict[str, Any] = {}
+_site_cloud_dirty: bool = False
+_site_cloud_lock = asyncio.Lock()
+_site_file_mtimes: dict[str, float] = {}
+
+
+def _mark_site_cloud_dirty() -> None:
+    global _site_cloud_dirty
+    _site_cloud_dirty = True
+
+
+def _load_site_cloud_meta() -> None:
+    try:
+        if os.path.exists(SITE_CLOUD_META_FILE):
+            with open(SITE_CLOUD_META_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                if raw.get("cloud_msg_id") and str(raw.get("cloud_msg_id")).isdigit():
+                    _SITE_CLOUD_META["cloud_msg_id"] = int(raw["cloud_msg_id"])
+                if raw.get("cloud_backup_at"):
+                    _SITE_CLOUD_META["cloud_backup_at"] = str(raw["cloud_backup_at"])
+    except Exception as e:
+        logger.warning(f"Failed to load {SITE_CLOUD_META_FILE}: {e}")
+
+
+def _save_site_cloud_meta() -> None:
+    try:
+        tmp_path = f"{SITE_CLOUD_META_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(_SITE_CLOUD_META, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, SITE_CLOUD_META_FILE)
+    except Exception as e:
+        logger.warning(f"Failed to save {SITE_CLOUD_META_FILE}: {e}")
+
+
+_load_site_cloud_meta()
 
 _catalog_version: int = 0
 CATALOG: dict[str, dict] = load_catalog()
@@ -1023,6 +1067,7 @@ def save_title_extras(data: dict[str, dict[str, Any]]) -> None:
         cleaned = {k: v for k, v in sorted(data.items()) if isinstance(v, dict) and v}
         with open(TITLE_EXTRAS_FILE, "w", encoding="utf-8") as f:
             json.dump(cleaned, f, ensure_ascii=False, indent=2)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {TITLE_EXTRAS_FILE}: {e}")
 
@@ -1617,6 +1662,7 @@ def save_intro_config(cfg: dict[str, Any] | None = None) -> None:
     try:
         with open(INTRO_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {INTRO_CONFIG_FILE}: {e}")
 
@@ -1854,6 +1900,7 @@ def save_forum_topics(topics: dict[str, int] | None = None) -> None:
         }
         with open(FORUM_TOPICS_FILE, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {FORUM_TOPICS_FILE}: {e}")
 
@@ -2170,6 +2217,302 @@ def build_stream_token(storage: str, msg_id: int) -> str:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _atomic_write_json_main(path: str, data: Any) -> None:
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def _snapshot_site_mtimes() -> dict[str, float]:
+    res: dict[str, float] = {}
+    for fname in (
+        CATALOG_FILE,
+        GRABBER_GRABBED_FILE,
+        GRABBER_EXPORT_FILE,
+        PURGED_FILE,
+        DISABLED_FILE,
+        TITLE_EXTRAS_FILE,
+        APP_SETTINGS_FILE,
+        INTRO_CONFIG_FILE,
+        FORUM_TOPICS_FILE,
+    ):
+        try:
+            if os.path.exists(fname):
+                res[fname] = os.path.getmtime(fname)
+        except Exception:
+            pass
+    return res
+
+
+def _site_files_dirty() -> bool:
+    if _site_cloud_dirty:
+        return True
+    cur = _snapshot_site_mtimes()
+    return cur != _site_file_mtimes
+
+
+def _export_site_cloud_snapshot_bytes() -> bytes:
+    """Export all non-secret site/grabber JSON state into a compressed snapshot (no tokens/passwords)."""
+    grabbed_payload: dict[str, Any] = {
+        "search_source": grabber.search_source,
+        "keys": sorted(grabber.grabbed_keys),
+        "kp_ids": sorted(grabber.grabbed_kp_ids),
+        "imdb_ids": sorted(grabber.grabbed_imdb_ids),
+        "items": list(grabber.grabbed_items),
+    }
+    try:
+        if os.path.exists(GRABBER_GRABBED_FILE):
+            with open(GRABBER_GRABBED_FILE, "r", encoding="utf-8") as f:
+                raw_g = json.load(f)
+            if isinstance(raw_g, dict):
+                grabbed_payload = raw_g
+    except Exception:
+        pass
+
+    export_payload: list[Any] = list(grabber.export_records)
+    try:
+        if os.path.exists(GRABBER_EXPORT_FILE):
+            with open(GRABBER_EXPORT_FILE, "r", encoding="utf-8") as f:
+                raw_ex = json.load(f)
+            if isinstance(raw_ex, list):
+                export_payload = raw_ex
+    except Exception:
+        pass
+
+    purged_payload = {
+        "storage_keys": sorted(PURGED_DATA.get("storage_keys") or ()),
+        "kp_ids": sorted(PURGED_DATA.get("kp_ids") or ()),
+        "imdb_ids": sorted(PURGED_DATA.get("imdb_ids") or ()),
+        "tmdb_ids": sorted(PURGED_DATA.get("tmdb_ids") or ()),
+        "records": list((PURGED_DATA.get("records") or [])[-500:]),
+    }
+
+    app_settings_payload = {
+        "bot_captcha_enabled": bool(BOT_CAPTCHA_ENABLED),
+        "tv_bypass_captcha": bool(TV_BYPASS_CAPTCHA),
+        "require_auth_to_watch": bool(REQUIRE_AUTH_TO_WATCH),
+        "meta_msg_id": _APP_SETTINGS_META.get("meta_msg_id"),
+        "meta_storage": _APP_SETTINGS_META.get("meta_storage"),
+        "meta_topic_id": _APP_SETTINGS_META.get("meta_topic_id"),
+        "updated_ts": float(_APP_SETTINGS_META.get("updated_ts") or time.time()),
+    }
+
+    payload = {
+        "schema": 1,
+        "marker": _SITE_CLOUD_STATE_MARKER,
+        "exported_at": _utc_now_iso(),
+        "catalog": CATALOG,
+        "grabbed": grabbed_payload,
+        "grabbed_export": export_payload,
+        "purged": purged_payload,
+        "disabled": sorted(DISABLED_IDS),
+        "title_extras": TITLE_EXTRAS,
+        "app_settings": app_settings_payload,
+        "intro_config": INTRO_CONFIG,
+        "forum_topics": {"chat_id": FORUM_GROUP, "topics": FORUM_TOPICS} if FORUM_GROUP else {},
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return gzip.compress(raw, compresslevel=6)
+
+
+def _import_site_cloud_snapshot_bytes(raw_bytes: bytes, *, source_msg_id: int | None = None) -> dict[str, int]:
+    global _site_cloud_dirty
+    if not raw_bytes or len(raw_bytes) > 45 * 1024 * 1024:
+        raise ValueError("Недопустимый размер снимка сайта")
+    try:
+        text_bytes = gzip.decompress(raw_bytes) if raw_bytes[:2] == b"\x1f\x8b" else raw_bytes
+    except Exception:
+        text_bytes = raw_bytes
+    data = json.loads(text_bytes.decode("utf-8"))
+    if not isinstance(data, dict) or data.get("marker") != _SITE_CLOUD_STATE_MARKER:
+        raise ValueError("Неверный формат снимка сайта")
+
+    if isinstance(data.get("catalog"), dict) and (data["catalog"] or not CATALOG):
+        merged_cat = dict(data["catalog"])
+        merged_cat.update(CATALOG)
+        _atomic_write_json_main(CATALOG_FILE, dict(sorted(merged_cat.items())))
+        CATALOG.clear()
+        CATALOG.update(load_catalog())
+
+    if isinstance(data.get("grabbed"), (dict, list)):
+        if not os.path.exists(GRABBER_GRABBED_FILE) or not grabber.grabbed_items:
+            _atomic_write_json_main(GRABBER_GRABBED_FILE, data["grabbed"])
+            grabber._load_grabbed()
+
+    if isinstance(data.get("grabbed_export"), list):
+        if not os.path.exists(GRABBER_EXPORT_FILE) or not grabber.export_records:
+            _atomic_write_json_main(GRABBER_EXPORT_FILE, data["grabbed_export"])
+            grabber._load_export_records()
+
+    if isinstance(data.get("purged"), dict):
+        _atomic_write_json_main(PURGED_FILE, data["purged"])
+        reloaded_purged = load_purged_data()
+        PURGED_DATA.clear()
+        PURGED_DATA.update(reloaded_purged)
+
+    if isinstance(data.get("disabled"), list):
+        merged_dis = sorted(set(DISABLED_IDS) | {str(x) for x in data["disabled"] if x})
+        _atomic_write_json_main(DISABLED_FILE, merged_dis)
+        DISABLED_IDS.clear()
+        DISABLED_IDS.update(load_disabled_ids())
+
+    if isinstance(data.get("title_extras"), dict):
+        merged_ext = dict(data["title_extras"])
+        merged_ext.update(TITLE_EXTRAS)
+        _atomic_write_json_main(TITLE_EXTRAS_FILE, merged_ext)
+        TITLE_EXTRAS.clear()
+        TITLE_EXTRAS.update(load_title_extras())
+
+    if isinstance(data.get("app_settings"), dict):
+        _atomic_write_json_main(APP_SETTINGS_FILE, data["app_settings"])
+        _load_app_settings_local()
+
+    if isinstance(data.get("intro_config"), dict):
+        _atomic_write_json_main(INTRO_CONFIG_FILE, data["intro_config"])
+        reloaded_intro = load_intro_config()
+        INTRO_CONFIG.clear()
+        INTRO_CONFIG.update(reloaded_intro)
+
+    raw_ft = data.get("forum_topics")
+    if isinstance(raw_ft, dict) and FORUM_GROUP and raw_ft.get("chat_id") == FORUM_GROUP and isinstance(raw_ft.get("topics"), dict):
+        _atomic_write_json_main(FORUM_TOPICS_FILE, raw_ft)
+        FORUM_TOPICS.clear()
+        FORUM_TOPICS.update(load_forum_topics())
+
+    if source_msg_id:
+        _SITE_CLOUD_META["cloud_msg_id"] = int(source_msg_id)
+    if data.get("exported_at"):
+        _SITE_CLOUD_META["cloud_backup_at"] = str(data["exported_at"])
+    _save_site_cloud_meta()
+    _site_cloud_dirty = False
+    _site_file_mtimes.clear()
+    _site_file_mtimes.update(_snapshot_site_mtimes())
+    _invalidate_all_runtime_caches()
+
+    return {
+        "catalog": len(CATALOG),
+        "export_records": len(grabber.export_records),
+        "purged": len(PURGED_DATA.get("storage_keys") or ()),
+        "extras": len(TITLE_EXTRAS),
+    }
+
+
+async def save_site_cloud_state_to_telegram(*, force: bool = False) -> tuple[bool, str]:
+    global _site_cloud_dirty
+    if not BIN_CHANNEL or bot is None:
+        return False, "Не задан BIN_CHANNEL"
+    if not force and not _site_files_dirty():
+        return True, "Без изменений"
+
+    async with _site_cloud_lock:
+        now_iso = _utc_now_iso()
+        snap_bytes = _export_site_cloud_snapshot_bytes()
+        bio = io.BytesIO(snap_bytes)
+        bio.name = "kinoplus_site_state.json.gz"
+
+        cap = (
+            f"☁️ <b>{_SITE_CLOUD_STATE_MARKER}</b>\n"
+            f"🎞 Видео в каталоге: <code>{len(CATALOG)}</code> • Тайтлов в экспорте: <code>{len(grabber.export_records)}</code>\n"
+            f"🗂 База граббера: <code>{len(grabber.grabbed_items)}</code> • DMCA/удалено: <code>{len(PURGED_DATA.get('storage_keys') or ())}</code>\n"
+            f"🕒 Обновлено: <code>{now_iso[:19].replace('T', ' ')} UTC</code>\n"
+            f"<i>Служебный облачный бэкап сайта для переноса сервера — не удаляйте.</i>"
+        )
+
+        old_mid = _SITE_CLOUD_META.get("cloud_msg_id")
+        sent_msg = None
+        if old_mid:
+            try:
+                sent_msg = await bot.edit_message(
+                    int(BIN_CHANNEL),
+                    int(old_mid),
+                    cap,
+                    file=bio,
+                    parse_mode="html",
+                    link_preview=False,
+                )
+            except Exception as ee:
+                logger.debug(f"Site cloud snapshot edit_message fallback: {ee}")
+                sent_msg = None
+
+        if sent_msg is None:
+            bio = io.BytesIO(snap_bytes)
+            bio.name = "kinoplus_site_state.json.gz"
+            sent_msg = await bot.send_file(
+                int(BIN_CHANNEL),
+                bio,
+                caption=cap,
+                parse_mode="html",
+                force_document=True,
+            )
+            try:
+                await bot.pin_message(int(BIN_CHANNEL), int(sent_msg.id), notify=False)
+            except Exception:
+                pass
+            if old_mid and int(old_mid) != int(sent_msg.id):
+                try:
+                    await bot.delete_messages(int(BIN_CHANNEL), [int(old_mid)])
+                except Exception:
+                    pass
+
+        if sent_msg:
+            _SITE_CLOUD_META["cloud_msg_id"] = int(sent_msg.id)
+            _SITE_CLOUD_META["cloud_backup_at"] = now_iso
+            _save_site_cloud_meta()
+            _site_cloud_dirty = False
+            _site_file_mtimes.clear()
+            _site_file_mtimes.update(_snapshot_site_mtimes())
+            return True, f"☁️ Сайт сохранён в TG ({human_readable_size(len(snap_bytes))})"
+        return False, "Не удалось отправить снимок сайта"
+
+
+async def restore_site_cloud_state_from_telegram() -> tuple[bool, str]:
+    if not BIN_CHANNEL or bot is None:
+        return False, "Не задан BIN_CHANNEL"
+    cand_ids: list[int] = []
+    if _SITE_CLOUD_META.get("cloud_msg_id") and str(_SITE_CLOUD_META["cloud_msg_id"]).isdigit():
+        cand_ids.append(int(_SITE_CLOUD_META["cloud_msg_id"]))
+    try:
+        from telethon.tl.functions.channels import GetFullChannelRequest
+
+        full = await asyncio.wait_for(bot(GetFullChannelRequest(int(BIN_CHANNEL))), timeout=12.0)
+        pin_id = getattr(getattr(full, "full_chat", None), "pinned_msg_id", None)
+        if pin_id and int(pin_id) not in cand_ids:
+            cand_ids.insert(0, int(pin_id))
+    except Exception:
+        pass
+    try:
+        from telethon.tl.types import InputMessagePinned
+
+        pin_msg = await asyncio.wait_for(
+            bot.get_messages(int(BIN_CHANNEL), ids=InputMessagePinned()),
+            timeout=12.0,
+        )
+        if pin_msg and getattr(pin_msg, "id", None) and int(pin_msg.id) not in cand_ids:
+            cand_ids.insert(0, int(pin_msg.id))
+    except Exception:
+        pass
+
+    for mid in cand_ids:
+        try:
+            msg = await asyncio.wait_for(bot.get_messages(int(BIN_CHANNEL), ids=mid), timeout=15.0)
+            if not msg:
+                continue
+            txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
+            if _SITE_CLOUD_STATE_MARKER not in txt or not getattr(msg, "media", None):
+                continue
+            raw_bytes = await asyncio.wait_for(bot.download_media(msg, file=bytes), timeout=35.0)
+            if raw_bytes:
+                st = _import_site_cloud_snapshot_bytes(raw_bytes, source_msg_id=int(msg.id))
+                return True, (
+                    f"✅ Сайт восстановлен из Telegram: каталог {st['catalog']}, "
+                    f"экспорт {st['export_records']}, доп.данные {st['extras']}"
+                )
+        except Exception as e:
+            logger.warning(f"Site cloud restore check on msg {mid} failed: {e}")
+    return False, "Облачный снимок сайта не найден в закрепе BIN_CHANNEL"
 
 def _is_safe_webhook_url(raw_url: str) -> tuple[bool, str]:
     url = (raw_url or "").strip()
@@ -3273,6 +3616,10 @@ async def _sync_single_storage_tail(storage: str, target_chat: int) -> int:
                         topics_changed = True
             if not msg.media:
                 continue
+            if _SITE_CLOUD_STATE_MARKER in (getattr(msg, "raw_text", None) or ""):
+                if storage == "bin":
+                    _SITE_CLOUD_META["cloud_msg_id"] = int(msg.id)
+                continue
             if getattr(msg, "photo", None) and not getattr(msg, "document", None) and not getattr(msg, "video", None):
                 continue
             file_name, file_size, _ = get_file_info(msg)
@@ -3411,6 +3758,10 @@ async def _sync_single_storage_full(
             if out_extras is not None and _maybe_recover_title_extra_from_msg(storage, msg, out_extras):
                 continue
             if not msg.media:
+                continue
+            if _SITE_CLOUD_STATE_MARKER in (getattr(msg, "raw_text", None) or ""):
+                if storage == "bin":
+                    _SITE_CLOUD_META["cloud_msg_id"] = int(msg.id)
                 continue
             if getattr(msg, "photo", None) and not getattr(msg, "document", None) and not getattr(msg, "video", None):
                 continue
@@ -4678,6 +5029,7 @@ def _save_app_settings_local() -> None:
         }
         with open(APP_SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
+        _mark_site_cloud_dirty()
     except Exception as e:
         logger.warning(f"Failed to save {APP_SETTINGS_FILE}: {e}")
 
@@ -5913,6 +6265,10 @@ def _build_anime_panel_buttons() -> list[list[Any]]:
         Button.inline("🔄 Обновить список AniLiberty", b"anime:meta"),
         Button.inline("🗂 Темы в группе", b"anime:topics"),
     ])
+    rows.append([
+        Button.inline("☁️ Бэкап в TG", b"anime:backup"),
+        Button.inline("🔄 Скан группы", b"anime:scan"),
+    ])
     if _STREAM_WORKERS or _STREAM_BOT_TOKEN_ENTRIES:
         rows.append([
             Button.inline("🤖 Добавить stream-ботов в группу", b"anime:add_bots"),
@@ -6331,6 +6687,51 @@ async def _handle_anime_callback(event, data: str) -> None:
         await _render_anime_panel(event, edit=True)
         return
 
+    if action == "backup":
+        if not ANIME_FORUM_GROUP:
+            await event.answer("Сначала задайте ANIME_FORUM_GROUP!", alert=True)
+            return
+        await event.answer("Сохраняю бэкап аниме в Telegram...")
+        ok_bk, msg_bk = await aniliberty_mgr.save_cloud_snapshot(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            force=True,
+        )
+        ok_site, msg_site = await save_site_cloud_state_to_telegram(force=True)
+        await event.respond(
+            f"☁️ <b>Облачный бэкап в Telegram:</b>\n"
+            f"• Аниме: {html.escape(msg_bk)}\n"
+            f"• Сайт/Граббер: {html.escape(msg_site)}",
+            parse_mode="html",
+        )
+        await _render_anime_panel(event, edit=True)
+        return
+
+    if action == "scan":
+        if not ANIME_FORUM_GROUP:
+            await event.answer("Сначала задайте ANIME_FORUM_GROUP!", alert=True)
+            return
+        await event.answer("Сканирую историю ANIME_FORUM_GROUP...")
+        st_m = await event.respond("🔄 <i>Сканирую сообщения в ANIME_FORUM_GROUP для восстановления базы...</i>", parse_mode="html")
+        res = await aniliberty_mgr.rescan_anime_group(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+        )
+        if not aniliberty_mgr.catalog and not aniliberty_mgr.is_meta_sync_running():
+            asyncio.create_task(aniliberty_mgr.sync_metadata_catalog())
+        _invalidate_all_runtime_caches()
+        await st_m.edit(
+            f"✅ <b>Сканирование ANIME_FORUM_GROUP завершено!</b>\n"
+            f"• Проверено сообщений: <code>{res['scanned']}</code>\n"
+            f"• Найдено серий: <code>{res['episodes']}</code>\n"
+            f"• Найдено постеров: <code>{res['posters']}</code>\n"
+            f"• Тем найдено: <code>{res['topics']}</code>\n"
+            f"• Облачный снимок загружен: <code>{'да' if res['snapshot'] else 'нет'}</code>",
+            parse_mode="html",
+        )
+        await _render_anime_panel(event, edit=True)
+        return
+
     await event.answer()
 
 
@@ -6454,6 +6855,55 @@ async def handle_anime_panel_command(event):
             else:
                 lines.append(f"• {name}: ❌ {html.escape(aniliberty_mgr.get_topic_error(name) or 'ошибка')}")
         await event.respond("\n".join(lines), parse_mode="html")
+        return
+    elif sub in ("backup", "save", "cloud"):
+        st_msg = await event.respond("☁️ <i>Сохраняю облачный бэкап в Telegram...</i>", parse_mode="html")
+        ok_al, msg_al = await aniliberty_mgr.save_cloud_snapshot(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+            force=True,
+        )
+        ok_st, msg_st = await save_site_cloud_state_to_telegram(force=True)
+        await st_msg.edit(
+            f"☁️ <b>Облачный бэкап в Telegram завершён!</b>\n"
+            f"• Аниме (<code>ANIME_FORUM_GROUP</code>): {'✅' if ok_al else '⚠️'} {html.escape(msg_al)}\n"
+            f"• Сайт/Граббер (<code>BIN_CHANNEL</code>): {'✅' if ok_st else '⚠️'} {html.escape(msg_st)}",
+            parse_mode="html",
+        )
+        return
+    elif sub in ("restore", "recover"):
+        st_msg = await event.respond("☁️ <i>Восстанавливаю базу из закрепа Telegram...</i>", parse_mode="html")
+        ok_al, msg_al = await aniliberty_mgr.restore_cloud_snapshot(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+        )
+        _invalidate_all_runtime_caches()
+        await st_msg.edit(
+            f"{'✅' if ok_al else '⚠️'} <b>Восстановление аниме:</b> {html.escape(msg_al)}",
+            parse_mode="html",
+        )
+        return
+    elif sub in ("scan", "rescan"):
+        if not ANIME_FORUM_GROUP:
+            await event.respond("⚠️ Укажите <code>ANIME_FORUM_GROUP</code> в переменных окружения.", parse_mode="html")
+            return
+        st_msg = await event.respond("🔄 <i>Сканирую сообщения ANIME_FORUM_GROUP...</i>", parse_mode="html")
+        res = await aniliberty_mgr.rescan_anime_group(
+            bot_client=bot,
+            anime_chat_id=ANIME_FORUM_GROUP,
+        )
+        if not aniliberty_mgr.catalog and not aniliberty_mgr.is_meta_sync_running():
+            asyncio.create_task(aniliberty_mgr.sync_metadata_catalog())
+        _invalidate_all_runtime_caches()
+        await st_msg.edit(
+            f"✅ <b>Скан ANIME_FORUM_GROUP завершён!</b>\n"
+            f"• Проверено сообщений: <code>{res['scanned']}</code>\n"
+            f"• Найдено серий: <code>{res['episodes']}</code>\n"
+            f"• Найдено постеров: <code>{res['posters']}</code>\n"
+            f"• Тем: <code>{res['topics']}</code>\n"
+            f"• Снимок: <code>{'да' if res['snapshot'] else 'нет'}</code>",
+            parse_mode="html",
+        )
         return
 
     await _render_anime_panel(event, edit=False)
@@ -7451,6 +7901,46 @@ async def handle_sync_command(event):
         f"📚 Всего в каталоге: <code>{len(CATALOG)}</code>\n"
         f"🤝/💬 Записей сотрудничества/обсуждений: <code>{len(TITLE_EXTRAS)}</code>",
         parse_mode="html"
+    )
+
+
+@bot.on(events.NewMessage(pattern=r"^/(?:backup|cloud_backup|restore_backup)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
+async def handle_backup_command(event):
+    """Save or restore full non-secret site + anime state snapshots in Telegram."""
+    if not is_owner(event):
+        return
+    raw = (event.raw_text or "").strip().lower()
+    is_restore = raw.startswith("/restore_backup") or " restore" in raw or " recover" in raw
+    if is_restore:
+        st_msg = await event.respond("☁️ <i>Восстанавливаю бэкапы сайта и аниме из Telegram...</i>", parse_mode="html")
+        ok_st, msg_st = await restore_site_cloud_state_from_telegram()
+        ok_al, msg_al = (
+            await aniliberty_mgr.restore_cloud_snapshot(bot_client=bot, anime_chat_id=ANIME_FORUM_GROUP)
+            if ANIME_FORUM_GROUP
+            else (False, "ANIME_FORUM_GROUP не задана")
+        )
+        _invalidate_all_runtime_caches()
+        await st_msg.edit(
+            f"☁️ <b>Восстановление из Telegram завершено:</b>\n"
+            f"• Сайт/Граббер: {'✅' if ok_st else '⚠️'} {html.escape(msg_st)}\n"
+            f"• Аниме: {'✅' if ok_al else '⚠️'} {html.escape(msg_al)}",
+            parse_mode="html",
+        )
+        return
+
+    st_msg = await event.respond("☁️ <i>Сохраняю облачные бэкапы сайта и аниме в Telegram...</i>", parse_mode="html")
+    ok_st, msg_st = await save_site_cloud_state_to_telegram(force=True)
+    ok_al, msg_al = (
+        await aniliberty_mgr.save_cloud_snapshot(bot_client=bot, anime_chat_id=ANIME_FORUM_GROUP, force=True)
+        if ANIME_FORUM_GROUP
+        else (False, "ANIME_FORUM_GROUP не задана")
+    )
+    await st_msg.edit(
+        f"☁️ <b>Облачные бэкапы в Telegram обновлены!</b>\n"
+        f"• Сайт/Граббер (<code>BIN_CHANNEL</code>): {'✅' if ok_st else '⚠️'} {html.escape(msg_st)}\n"
+        f"• Аниме (<code>ANIME_FORUM_GROUP</code>): {'✅' if ok_al else '⚠️'} {html.escape(msg_al)}\n\n"
+        f"<i>При переезде на новый сервер достаточно скопировать код и .env — всё восстановится автоматически.</i>",
+        parse_mode="html",
     )
 
 
@@ -17059,6 +17549,20 @@ async def _bootstrap_telegram_clients() -> None:
         except Exception as ue:
             logger.warning(f"Failed to connect USER_SESSION_STRING: {ue}")
 
+    # Auto-restore site JSON state from Telegram BIN_CHANNEL snapshot if running on a brand-new server
+    if (
+        not os.path.exists(GRABBER_GRABBED_FILE)
+        and not os.path.exists(GRABBER_EXPORT_FILE)
+        and not os.path.exists(CATALOG_FILE)
+    ):
+        try:
+            ok_site, msg_site = await restore_site_cloud_state_from_telegram()
+            logger.info(f"Startup site cloud restore: ok={ok_site} -> {msg_site}")
+        except Exception as sre:
+            logger.warning(f"Startup site cloud restore error: {sre}")
+    _site_file_mtimes.clear()
+    _site_file_mtimes.update(_snapshot_site_mtimes())
+
     # Run full channel sync first (it discovers FORUM_TOPICS in the same pass without scanning twice!)
     _sync_task = asyncio.create_task(sync_catalog_from_channel())
     try:
@@ -17078,14 +17582,34 @@ async def _bootstrap_telegram_clients() -> None:
     if ANIME_FORUM_GROUP:
         try:
             aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
+            # On a fresh server with empty local anime JSON files, auto-restore from pinned TG snapshot or scan group history
+            if (
+                not aniliberty_mgr.state.get("downloaded_episodes")
+                and not aniliberty_mgr.state.get("anime_id_map")
+            ):
+                ok_al, msg_al = await aniliberty_mgr.restore_cloud_snapshot(
+                    bot_client=bot,
+                    anime_chat_id=ANIME_FORUM_GROUP,
+                )
+                logger.info(f"Startup anime cloud restore: ok={ok_al} -> {msg_al}")
+                if not ok_al:
+                    rescan_stats = await aniliberty_mgr.rescan_anime_group(
+                        bot_client=bot,
+                        anime_chat_id=ANIME_FORUM_GROUP,
+                    )
+                    logger.info(f"Startup anime group rescan complete: {rescan_stats}")
+                aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
+
             a_topics = await aniliberty_mgr.ensure_anime_topics(
                 bot_client=bot,
                 chat_id=ANIME_FORUM_GROUP,
                 bot_token=BOT_TOKEN,
             )
             logger.info(f"ANIME_FORUM_GROUP topics ready (isolated): {a_topics}")
+            if not aniliberty_mgr.catalog and not aniliberty_mgr.is_meta_sync_running():
+                asyncio.create_task(aniliberty_mgr.sync_metadata_catalog())
         except Exception as ate:
-            logger.warning(f"Failed ensuring ANIME_FORUM_GROUP topics at startup: {ate}")
+            logger.warning(f"Failed ensuring ANIME_FORUM_GROUP topics/restore at startup: {ate}")
 
 
 _WORKER_SESSIONS_FILE = "stream_worker_sessions.json"
@@ -17210,7 +17734,26 @@ async def main():
             except Exception as fe:
                 logger.debug(f"dev_api flush loop error: {fe}")
 
+    async def _cloud_backup_loop():
+        while True:
+            await asyncio.sleep(300)
+            try:
+                if bot.is_connected():
+                    if BIN_CHANNEL and _site_files_dirty():
+                        await save_site_cloud_state_to_telegram(force=False)
+                    if ANIME_FORUM_GROUP and aniliberty_mgr._cloud_dirty:
+                        await aniliberty_mgr.save_cloud_snapshot(
+                            bot_client=bot,
+                            anime_chat_id=ANIME_FORUM_GROUP,
+                            force=False,
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as bke:
+                logger.debug(f"cloud_backup_loop error: {bke}")
+
     usage_flush_task = asyncio.create_task(_dev_usage_flush_loop())
+    cloud_backup_task = asyncio.create_task(_cloud_backup_loop())
     bootstrap_task = asyncio.create_task(_bootstrap_telegram_clients())
 
     # Keep running until interrupted
@@ -17221,11 +17764,24 @@ async def main():
     finally:
         if not usage_flush_task.done():
             usage_flush_task.cancel()
+        if not cloud_backup_task.done():
+            cloud_backup_task.cancel()
         if not bootstrap_task.done():
             bootstrap_task.cancel()
         if grabber.is_running() and grabber.current_task:
             grabber.stop_event.set()
             grabber.current_task.cancel()
+        try:
+            if bot.is_connected():
+                if BIN_CHANNEL and _site_files_dirty():
+                    await asyncio.wait_for(save_site_cloud_state_to_telegram(force=False), timeout=8.0)
+                if ANIME_FORUM_GROUP and aniliberty_mgr._cloud_dirty:
+                    await asyncio.wait_for(
+                        aniliberty_mgr.save_cloud_snapshot(bot_client=bot, anime_chat_id=ANIME_FORUM_GROUP, force=False),
+                        timeout=8.0,
+                    )
+        except Exception:
+            pass
         await watch_party.close_all()
         await aniliberty_mgr.close()
         await dev_api.close()

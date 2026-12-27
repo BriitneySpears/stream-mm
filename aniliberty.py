@@ -17,6 +17,7 @@ Design guarantees:
 from __future__ import annotations
 
 import asyncio
+import gzip
 import io
 import ipaddress
 import json
@@ -43,6 +44,7 @@ DEFAULT_ANILIBERTY_ASSET_HOST = "https://aniliberty.top"
 
 ANIME_DEFAULT_TOPICS = ("Аниме", "Онгоинги", "Фильмы/OVA", "Постеры")
 ANIME_POSTERS_TOPIC = "Постеры"
+ANIME_CLOUD_STATE_MARKER = "KINOPLUS_ANIME_CLOUD_STATE"
 
 VALID_PLAYBACK_MODES = ("aniliberty", "telegram")
 VALID_QUALITIES = ("1080", "720")
@@ -864,6 +866,8 @@ class AniLibertyManager:
             "failed_episodes": {},      # "{rid}:{ord}" -> {rid, ord, title, error, retries, updated_at}
             "anime_id_map": {},         # "{rid}" -> int sequential number (1 -> AN-000001)
             "next_anime_num": 1,
+            "cloud_msg_id": None,       # pinned KINOPLUS_ANIME_CLOUD_STATE message ID in ANIME_FORUM_GROUP
+            "cloud_backup_at": "",
             "stats": {
                 "total_episodes_done": 0,
                 "total_bytes_uploaded": 0,
@@ -885,6 +889,8 @@ class AniLibertyManager:
         self._stop_event = asyncio.Event()
         self._meta_sync_running = False
         self._catalog_lock = asyncio.Lock()
+        self._cloud_lock = asyncio.Lock()
+        self._cloud_dirty: bool = False
         self._last_upload_worker: str = ""
         self._upload_pool_size: int = 0
 
@@ -976,6 +982,10 @@ class AniLibertyManager:
                         self.state["anime_id_map"] = clean_map
                         self._anime_num_to_rid = rev_map
                         self.state["next_anime_num"] = max(int(raw_st.get("next_anime_num") or 1), max_n + 1)
+                    if raw_st.get("cloud_msg_id") and str(raw_st.get("cloud_msg_id")).isdigit():
+                        self.state["cloud_msg_id"] = int(raw_st["cloud_msg_id"])
+                    if raw_st.get("cloud_backup_at"):
+                        self.state["cloud_backup_at"] = str(raw_st["cloud_backup_at"])
                     if isinstance(raw_st.get("stats"), dict):
                         self.state["stats"].update(raw_st["stats"])
                     self.state["stats"]["total_episodes_done"] = len(self.state["downloaded_episodes"])
@@ -1003,6 +1013,7 @@ class AniLibertyManager:
 
     def save_config(self) -> None:
         self.config["updated_at"] = _utc_now_iso()
+        self._cloud_dirty = True
         try:
             _atomic_write_json(self.config_file, self.config)
         except Exception as e:
@@ -1011,12 +1022,14 @@ class AniLibertyManager:
     def save_state(self) -> None:
         self.state["stats"]["total_episodes_done"] = len(self.state["downloaded_episodes"])
         self.state["stats"]["last_activity_at"] = _utc_now_iso()
+        self._cloud_dirty = True
         try:
             _atomic_write_json(self.state_file, self.state)
         except Exception as e:
             logger.warning(f"Failed saving {self.state_file}: {e}")
 
     def save_catalog(self) -> None:
+        self._cloud_dirty = True
         try:
             _atomic_write_json(
                 self.catalog_file,
@@ -1045,10 +1058,410 @@ class AniLibertyManager:
     def save_topics_for_chat(self, chat_id: int | None) -> None:
         if not chat_id:
             return
+        self._cloud_dirty = True
         try:
             _atomic_write_json(self.topics_file, {"chat_id": int(chat_id), "topics": self.topics})
         except Exception as e:
             logger.warning(f"Failed saving {self.topics_file}: {e}")
+
+    # ------------------------------------------------------------------
+    # Telegram Cloud Snapshot & Rescan (Zero-File Migration!)
+    # ------------------------------------------------------------------
+    def export_cloud_snapshot_bytes(self) -> bytes:
+        payload = {
+            "schema": 1,
+            "marker": ANIME_CLOUD_STATE_MARKER,
+            "exported_at": _utc_now_iso(),
+            "config": self.config,
+            "state": self.state,
+            "topics_chat_id": self._topics_chat_id,
+            "topics": self.topics,
+            "catalog": self.catalog,
+        }
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return gzip.compress(raw, compresslevel=6)
+
+    def import_cloud_snapshot_bytes(self, raw_bytes: bytes, *, source_msg_id: int | None = None) -> dict[str, int]:
+        if not raw_bytes or len(raw_bytes) > 35 * 1024 * 1024:
+            raise ValueError("Недопустимый размер снимка базы")
+        try:
+            text_bytes = gzip.decompress(raw_bytes) if raw_bytes[:2] == b"\x1f\x8b" else raw_bytes
+        except Exception:
+            text_bytes = raw_bytes
+        data = json.loads(text_bytes.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Неверный формат снимка базы")
+
+        # 1) Config
+        raw_cfg = data.get("config")
+        if isinstance(raw_cfg, dict):
+            mode = str(raw_cfg.get("playback_mode") or "").strip().lower()
+            if mode in VALID_PLAYBACK_MODES:
+                self.config["playback_mode"] = mode
+            qual = str(raw_cfg.get("quality") or "").strip()
+            if qual in VALID_QUALITIES:
+                self.config["quality"] = qual
+            prio = str(raw_cfg.get("priority") or "").strip().lower()
+            if prio in VALID_PRIORITIES:
+                self.config["priority"] = prio
+            if "auto_meta_refresh" in raw_cfg:
+                self.config["auto_meta_refresh"] = bool(raw_cfg["auto_meta_refresh"])
+
+        # 2) Catalog (keep/merge so fresher local catalog is never wiped)
+        raw_cat = data.get("catalog")
+        if isinstance(raw_cat, dict):
+            for k, v in raw_cat.items():
+                if isinstance(v, dict) and str(k).isdigit():
+                    sk = str(k)
+                    if sk not in self.catalog or len(v.get("episodes") or []) >= len(self.catalog[sk].get("episodes") or []):
+                        self.catalog[sk] = v
+
+        # 3) Topics
+        raw_topics = data.get("topics")
+        if isinstance(raw_topics, dict):
+            for tk, tv in raw_topics.items():
+                if str(tv).isdigit():
+                    self.topics[str(tk)] = int(tv)
+        if data.get("topics_chat_id") and not self._topics_chat_id:
+            self._topics_chat_id = int(data["topics_chat_id"])
+
+        # 4) State (merge downloaded episodes, posters, anime_id_map)
+        raw_st = data.get("state")
+        if isinstance(raw_st, dict):
+            st_status = str(raw_st.get("status") or "idle")
+            if st_status == "running":
+                st_status = "paused"
+            if self.state.get("status") in ("idle", "", None) or len(raw_st.get("downloaded_episodes") or {}) >= len(self.state["downloaded_episodes"]):
+                self.state["status"] = st_status
+                self.state["current_release_id"] = raw_st.get("current_release_id")
+                self.state["current_release_name"] = str(raw_st.get("current_release_name") or "")
+                self.state["current_episode"] = str(raw_st.get("current_episode") or "")
+                self.state["current_total_episodes"] = int(raw_st.get("current_total_episodes") or 0)
+                self.state["target_release_id"] = raw_st.get("target_release_id")
+
+            if isinstance(raw_st.get("downloaded_episodes"), dict):
+                for ek, ev in raw_st["downloaded_episodes"].items():
+                    if isinstance(ev, dict) and ek not in self.state["downloaded_episodes"]:
+                        self.state["downloaded_episodes"][str(ek)] = ev
+
+            if isinstance(raw_st.get("poster_messages"), dict):
+                for pk, pv in raw_st["poster_messages"].items():
+                    if str(pv).isdigit() and str(pk) not in self.state["poster_messages"]:
+                        self.state["poster_messages"][str(pk)] = int(pv)
+
+            if isinstance(raw_st.get("completed_releases"), list):
+                done_set = set(int(x) for x in self.state["completed_releases"] if str(x).isdigit())
+                for x in raw_st["completed_releases"]:
+                    if str(x).isdigit():
+                        done_set.add(int(x))
+                self.state["completed_releases"] = sorted(done_set)
+
+            if isinstance(raw_st.get("failed_episodes"), dict) and not self.state["failed_episodes"]:
+                self.state["failed_episodes"] = dict(raw_st["failed_episodes"])
+
+            if isinstance(raw_st.get("anime_id_map"), dict):
+                for k_rid, v_num in raw_st["anime_id_map"].items():
+                    if str(k_rid).isdigit() and str(v_num).isdigit():
+                        sk_rid = str(int(k_rid))
+                        nv = int(v_num)
+                        if nv > 0 and sk_rid not in self.state["anime_id_map"]:
+                            self.state["anime_id_map"][sk_rid] = nv
+
+            if isinstance(raw_st.get("stats"), dict):
+                prev_bytes = int(self.state["stats"].get("total_bytes_uploaded") or 0)
+                snap_bytes = int(raw_st["stats"].get("total_bytes_uploaded") or 0)
+                if snap_bytes > prev_bytes:
+                    self.state["stats"]["total_bytes_uploaded"] = snap_bytes
+                for k_st in ("started_at", "last_meta_sync_at"):
+                    if not self.state["stats"].get(k_st) and raw_st["stats"].get(k_st):
+                        self.state["stats"][k_st] = raw_st["stats"][k_st]
+
+            if raw_st.get("cloud_msg_id") and str(raw_st["cloud_msg_id"]).isdigit():
+                self.state["cloud_msg_id"] = int(raw_st["cloud_msg_id"])
+            if raw_st.get("cloud_backup_at"):
+                self.state["cloud_backup_at"] = str(raw_st["cloud_backup_at"])
+
+        if source_msg_id:
+            self.state["cloud_msg_id"] = int(source_msg_id)
+        if data.get("exported_at"):
+            self.state["cloud_backup_at"] = str(data["exported_at"])
+
+        # Rebuild reverse AN-code index & ensure codes for catalog
+        rev_map: dict[int, int] = {}
+        max_n = 0
+        for k_rid, v_num in list(self.state.get("anime_id_map", {}).items()):
+            if str(k_rid).isdigit() and str(v_num).isdigit():
+                nv = int(v_num)
+                if nv > 0:
+                    rev_map[nv] = int(k_rid)
+                    if nv > max_n:
+                        max_n = nv
+        self._anime_num_to_rid = rev_map
+        self.state["next_anime_num"] = max(int(self.state.get("next_anime_num") or 1), max_n + 1)
+        self._ensure_codes_for_catalog()
+
+        # Persist restored data locally without looping dirty flag endlessly
+        self.save_config()
+        self.save_state()
+        self.save_catalog()
+        if self._topics_chat_id and self.topics:
+            self.save_topics_for_chat(self._topics_chat_id)
+        self._cloud_dirty = False
+        self._bump_version()
+        return {
+            "releases": len(self.catalog),
+            "episodes": len(self.state["downloaded_episodes"]),
+            "codes": len(self.state["anime_id_map"]),
+        }
+
+    async def save_cloud_snapshot(
+        self,
+        *,
+        bot_client: Any,
+        anime_chat_id: int | None,
+        force: bool = False,
+    ) -> tuple[bool, str]:
+        if not anime_chat_id or bot_client is None:
+            return False, "Не задана ANIME_FORUM_GROUP"
+        if not force and not self._cloud_dirty:
+            return True, "Без изменений"
+
+        async with self._cloud_lock:
+            now_iso = _utc_now_iso()
+            self.state["cloud_backup_at"] = now_iso
+            snap_bytes = self.export_cloud_snapshot_bytes()
+            bio = io.BytesIO(snap_bytes)
+            bio.name = "kinoplus_anime_state.json.gz"
+
+            cap = (
+                f"☁️ <b>{ANIME_CLOUD_STATE_MARKER}</b>\n"
+                f"🎬 Релизов: <code>{len(self.catalog)}</code> • Серий: <code>{len(self.state['downloaded_episodes'])}</code> • Кодов: <code>{len(self.state['anime_id_map'])}</code>\n"
+                f"📦 Режим: <code>{self.playback_mode}</code> • Качество: <code>{self.quality}p</code>\n"
+                f"🕒 Обновлено: <code>{now_iso[:19].replace('T', ' ')} UTC</code>\n"
+                f"<i>Служебный облачный бэкап для переноса сервера — не удаляйте.</i>"
+            )
+
+            old_mid = self.state.get("cloud_msg_id")
+            sent_msg = None
+            if old_mid:
+                try:
+                    sent_msg = await bot_client.edit_message(
+                        int(anime_chat_id),
+                        int(old_mid),
+                        cap,
+                        file=bio,
+                        parse_mode="html",
+                        link_preview=False,
+                    )
+                except Exception as ee:
+                    logger.debug(f"Cloud snapshot edit_message fallback for ANIME_FORUM_GROUP: {ee}")
+                    sent_msg = None
+
+            if sent_msg is None:
+                bio = io.BytesIO(snap_bytes)
+                bio.name = "kinoplus_anime_state.json.gz"
+                sent_msg = await bot_client.send_file(
+                    int(anime_chat_id),
+                    bio,
+                    caption=cap,
+                    parse_mode="html",
+                    force_document=True,
+                )
+                try:
+                    await bot_client.pin_message(int(anime_chat_id), int(sent_msg.id), notify=False)
+                except Exception:
+                    pass
+                if old_mid and int(old_mid) != int(sent_msg.id):
+                    try:
+                        await bot_client.delete_messages(int(anime_chat_id), [int(old_mid)])
+                    except Exception:
+                        pass
+
+            if sent_msg:
+                self.state["cloud_msg_id"] = int(sent_msg.id)
+                self._save_state_quiet()
+                self._cloud_dirty = False
+                return True, f"☁️ Сохранено в Telegram ({_format_bytes(len(snap_bytes))})"
+            return False, "Не удалось отправить снимок"
+
+    def _save_state_quiet(self) -> None:
+        self.state["stats"]["total_episodes_done"] = len(self.state["downloaded_episodes"])
+        try:
+            _atomic_write_json(self.state_file, self.state)
+        except Exception:
+            pass
+
+    async def restore_cloud_snapshot(
+        self,
+        *,
+        bot_client: Any,
+        anime_chat_id: int | None,
+    ) -> tuple[bool, str]:
+        if not anime_chat_id or bot_client is None:
+            return False, "Не задана ANIME_FORUM_GROUP"
+        cand_ids: list[int] = []
+        if self.state.get("cloud_msg_id") and str(self.state["cloud_msg_id"]).isdigit():
+            cand_ids.append(int(self.state["cloud_msg_id"]))
+        try:
+            from telethon.tl.functions.channels import GetFullChannelRequest  # type: ignore
+
+            full = await asyncio.wait_for(bot_client(GetFullChannelRequest(int(anime_chat_id))), timeout=12.0)
+            pin_id = getattr(getattr(full, "full_chat", None), "pinned_msg_id", None)
+            if pin_id and int(pin_id) not in cand_ids:
+                cand_ids.insert(0, int(pin_id))
+        except Exception:
+            pass
+        try:
+            from telethon.tl.types import InputMessagePinned  # type: ignore
+
+            pin_msg = await asyncio.wait_for(
+                bot_client.get_messages(int(anime_chat_id), ids=InputMessagePinned()),
+                timeout=12.0,
+            )
+            if pin_msg and getattr(pin_msg, "id", None) and int(pin_msg.id) not in cand_ids:
+                cand_ids.insert(0, int(pin_msg.id))
+        except Exception:
+            pass
+
+        for mid in cand_ids:
+            try:
+                msg = await asyncio.wait_for(bot_client.get_messages(int(anime_chat_id), ids=mid), timeout=15.0)
+                if not msg:
+                    continue
+                txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
+                if ANIME_CLOUD_STATE_MARKER not in txt or not getattr(msg, "media", None):
+                    continue
+                raw_bytes = await asyncio.wait_for(bot_client.download_media(msg, file=bytes), timeout=35.0)
+                if raw_bytes:
+                    stats = self.import_cloud_snapshot_bytes(raw_bytes, source_msg_id=int(msg.id))
+                    return True, (
+                        f"✅ Восстановлено из Telegram: релизов {stats['releases']}, "
+                        f"серий {stats['episodes']}, кодов {stats['codes']}"
+                    )
+            except Exception as e:
+                logger.warning(f"Anime cloud restore check on msg {mid} failed: {e}")
+        return False, "Облачный снимок не найден в закрепе ANIME_FORUM_GROUP"
+
+    async def rescan_anime_group(
+        self,
+        *,
+        bot_client: Any,
+        anime_chat_id: int | None,
+    ) -> dict[str, int]:
+        """
+        Scan ANIME_FORUM_GROUP message history to recover topics, cloud backup snapshot,
+        posters, AN-codes, and downloaded episodes directly from Telegram messages.
+        """
+        res = {"topics": 0, "posters": 0, "episodes": 0, "snapshot": 0, "scanned": 0}
+        if not anime_chat_id or bot_client is None:
+            return res
+
+        chat_id = int(anime_chat_id)
+        batch_size = 200
+        current_start = 1
+        empty_batches = 0
+        latest_snap: tuple[int, Any] | None = None
+
+        re_al = re.compile(r"#al(\d+)\b", re.IGNORECASE)
+        re_ep = re.compile(r"\bs1e([0-9]+(?:\.[0-9]+)?)\b", re.IGNORECASE)
+        re_an = re.compile(r"\bAN-(\d+)\b", re.IGNORECASE)
+        re_q = re.compile(r"\b(1080|720|480)p\b", re.IGNORECASE)
+
+        while True:
+            ids = list(range(current_start, current_start + batch_size))
+            try:
+                msgs = await asyncio.wait_for(bot_client.get_messages(chat_id, ids=ids), timeout=25.0)
+            except Exception as e:
+                wait_s = getattr(e, "seconds", None)
+                if wait_s is not None:
+                    await asyncio.sleep(min(int(wait_s) + 1, 60))
+                    continue
+                logger.warning(f"rescan_anime_group batch {current_start} failed: {e}")
+                break
+
+            found_in_batch = False
+            for msg in msgs:
+                if not msg:
+                    continue
+                found_in_batch = True
+                res["scanned"] += 1
+
+                action = getattr(msg, "action", None)
+                if action is not None and type(action).__name__ == "MessageActionTopicCreate":
+                    t_title = (getattr(action, "title", None) or "").strip()
+                    if t_title:
+                        self.topics[t_title] = int(msg.id)
+                        res["topics"] += 1
+
+                txt = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
+                if ANIME_CLOUD_STATE_MARKER in txt and getattr(msg, "media", None):
+                    latest_snap = (int(msg.id), msg)
+                    continue
+
+                m_al = re_al.search(txt)
+                if not m_al:
+                    continue
+                rid = int(m_al.group(1))
+                rid_key = str(rid)
+
+                m_an = re_an.search(txt)
+                if m_an:
+                    an_num = int(m_an.group(1))
+                    if an_num > 0 and rid_key not in self.state["anime_id_map"]:
+                        self.state["anime_id_map"][rid_key] = an_num
+                        self._anime_num_to_rid[an_num] = rid
+                        if an_num >= int(self.state.get("next_anime_num") or 1):
+                            self.state["next_anime_num"] = an_num + 1
+
+                m_ep = re_ep.search(txt)
+                has_video = bool(getattr(msg, "video", None) or (getattr(msg, "document", None) and getattr(msg.document, "mime_type", "").startswith("video/")))
+                if m_ep and (has_video or getattr(msg, "media", None)):
+                    ord_str = m_ep.group(1)
+                    ep_key = f"{rid}:{ord_str}"
+                    if ep_key not in self.state["downloaded_episodes"]:
+                        mq = re_q.search(txt)
+                        q_val = mq.group(1) if mq else self.quality
+                        doc = getattr(getattr(msg, "media", None), "document", None)
+                        fsize = int(getattr(doc, "size", 0) or 0)
+                        r_to = getattr(msg, "reply_to", None)
+                        tid = getattr(r_to, "reply_to_top_id", None) or getattr(r_to, "reply_to_msg_id", None)
+                        self.state["downloaded_episodes"][ep_key] = {
+                            "msg_id": int(msg.id),
+                            "storage": "anime",
+                            "topic_id": int(tid) if tid else None,
+                            "quality": q_val,
+                            "size": fsize,
+                            "size_str": _format_bytes(fsize) if fsize else "",
+                            "title": "",
+                            "updated_at": _utc_now_iso(),
+                        }
+                        res["episodes"] += 1
+                elif getattr(msg, "photo", None) and rid_key not in self.state["poster_messages"]:
+                    self.state["poster_messages"][rid_key] = int(msg.id)
+                    res["posters"] += 1
+
+            if found_in_batch:
+                empty_batches = 0
+            else:
+                empty_batches += 1
+                if empty_batches >= 3:
+                    break
+            current_start += batch_size
+
+        if latest_snap is not None:
+            try:
+                snap_bytes = await asyncio.wait_for(bot_client.download_media(latest_snap[1], file=bytes), timeout=35.0)
+                if snap_bytes:
+                    self.import_cloud_snapshot_bytes(snap_bytes, source_msg_id=latest_snap[0])
+                    res["snapshot"] = 1
+            except Exception as e:
+                logger.warning(f"rescan_anime_group snapshot import error: {e}")
+
+        self._topics_chat_id = chat_id
+        self.save_topics_for_chat(chat_id)
+        self.save_state()
+        self._bump_version()
+        return res
 
     # ------------------------------------------------------------------
     # Properties & config mutators
@@ -2071,6 +2484,7 @@ class AniLibertyManager:
             prefetch_task: asyncio.Task | None = None
             prefetch_path: Path | None = None
             prefetch_meta: tuple[dict[str, Any], dict[str, Any], str, str] | None = None
+            uploaded_since_backup = 0
 
             def _make_ep_path(rid_v: int, ord_v: str, q_v: str) -> Path:
                 fname = f"al_{rid_v}_ep_{_safe_filename_slug(ord_v, 16)}_{q_v}p.mp4"
@@ -2394,6 +2808,14 @@ class AniLibertyManager:
 
                     self.save_state()
                     self._bump_version()
+                    uploaded_since_backup += 1
+
+                    if uploaded_since_backup >= 5:
+                        uploaded_since_backup = 0
+                        try:
+                            await self.save_cloud_snapshot(bot_client=bot_client, anime_chat_id=anime_chat_id, force=True)
+                        except Exception as bke:
+                            logger.debug(f"Periodic anime cloud backup skipped: {bke}")
 
                     if on_episode_uploaded:
                         try:
@@ -2432,6 +2854,11 @@ class AniLibertyManager:
                         leftover.unlink(missing_ok=True)
                 except Exception:
                     pass
+                if self._cloud_dirty:
+                    try:
+                        await self.save_cloud_snapshot(bot_client=bot_client, anime_chat_id=anime_chat_id, force=False)
+                    except Exception:
+                        pass
         except asyncio.CancelledError:
             if self.state["status"] == "running":
                 self.state["status"] = "paused"
@@ -2487,6 +2914,13 @@ class AniLibertyManager:
             else "только main-бот"
         )
 
+        cloud_at = str(self.state.get("cloud_backup_at") or "").strip()
+        cloud_line = (
+            f"✅ <code>{cloud_at[:19].replace('T', ' ')} UTC</code>"
+            if cloud_at
+            else "ещё не сохранялся (авто при выкачке / кнопкой)"
+        )
+
         topics_ok = len(self.topics)
         lines = [
             "🎌 <b>Панель управления AniLiberty (Аниме)</b>",
@@ -2499,6 +2933,7 @@ class AniLibertyManager:
             f"🗂 <b>Группа аниме:</b> {grp_line}",
             f"📁 <b>Темы в группе:</b> <code>{topics_ok}/{len(ANIME_DEFAULT_TOPICS)}</code>",
             f"🤖 <b>Пул загрузки:</b> {pool_line}",
+            f"☁️ <b>Бэкап в TG:</b> {cloud_line}",
             f"🛠 <b>ffmpeg:</b> {ff_line}",
             "",
             "📊 <b>Прогресс:</b>",
