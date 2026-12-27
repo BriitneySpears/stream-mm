@@ -8191,6 +8191,12 @@
           <div class="audio-track-btns" id="audioTrackBtns"></div>
         </div>
 
+        <!-- Video Quality Switcher (player mode, directly under player) -->
+        <div class="audio-track-bar" id="qualityTrackBar" style="display:none;">
+          <span class="audio-track-label">Качество</span>
+          <div class="audio-track-btns" id="qualityTrackBtns"></div>
+        </div>
+
         <!-- Live Watch Party Control Bar -->
         <div class="wp-bar" id="wpBar" aria-live="polite">
           <div class="wp-bar-left">
@@ -8229,6 +8235,11 @@
           <div class="hero-audio-bar" id="heroAudioTrackBar" aria-label="Выбор озвучки">
             <span class="hero-audio-title">Озвучка</span>
             <div class="hero-audio-btns" id="heroAudioTrackBtns"></div>
+          </div>
+
+          <div class="hero-audio-bar" id="heroQualityBar" aria-label="Выбор качества">
+            <span class="hero-audio-title">Качество</span>
+            <div class="hero-audio-btns" id="heroQualityBtns"></div>
           </div>
 
           <!-- Seasons pills + stacked episode rows (Series only) -->
@@ -8823,6 +8834,7 @@
         selectedEpisodeIdx: 0,
         selectedAudioLang: "ru",
         selectedAudioStreamId: "",
+        selectedQuality: "",
         pendingLangSeekTime: 0,
         skipIntroOnce: false,
         deepLinkHandled: false,
@@ -11881,6 +11893,95 @@
         });
       }
 
+      function getEpisodeQualityOptions(epObj) {
+        if (!epObj || !epObj.qualities || typeof epObj.qualities !== "object") return [];
+        const entries = [];
+        Object.keys(epObj.qualities).forEach(function (k) {
+          const rawUrl = String(epObj.qualities[k] || "").trim();
+          if (!rawUrl) return;
+          const label = /p$/i.test(k) ? k : (k + "p");
+          const num = parseInt(String(k).replace(/[^\d]/g, ""), 10) || 0;
+          entries.push({ label: label, url: rawUrl, num: num });
+        });
+        entries.sort(function (a, b) {
+          if (b.num !== a.num) return b.num - a.num;
+          return a.label.localeCompare(b.label);
+        });
+        return entries;
+      }
+
+      function getEffectiveQualitySelection(epObj) {
+        const options = getEpisodeQualityOptions(epObj);
+        if (!options.length) {
+          return { label: epObj && epObj.quality ? String(epObj.quality) : "", url: "", options: [] };
+        }
+        const wanted = String(state.selectedQuality || "").toLowerCase();
+        let chosen = wanted
+          ? options.find(function (o) { return o.label.toLowerCase() === wanted; })
+          : null;
+        if (!chosen && epObj && epObj.quality) {
+          const epQ = String(epObj.quality).toLowerCase();
+          chosen = options.find(function (o) { return o.label.toLowerCase() === epQ; }) || null;
+        }
+        if (!chosen) chosen = options[0];
+        return { label: chosen.label, url: chosen.url, options: options };
+      }
+
+      function switchVideoQuality(qOpt, item) {
+        if (!qOpt || !item) return;
+        const qLabel = String(qOpt.label || "");
+        const qUrl = qOpt.url ? normalizeStreamUrl(qOpt.url) : "";
+        haptic("light");
+        const vEl = document.getElementById("videoPlayer");
+        const wasPlayer = state.detailStageMode === "player";
+        const wasIntro = Boolean(state.playingIntro);
+        const keepPlay = Boolean(wasPlayer && (wasIntro || (vEl && (!vEl.paused || vEl.readyState < 2))));
+        let seekAt = 0;
+        if (wasPlayer && !wasIntro && vEl && Number.isFinite(vEl.currentTime) && vEl.currentTime > 1) {
+          seekAt = Math.floor(vEl.currentTime);
+        }
+        state.pendingLangSeekTime = seekAt;
+        if (wasPlayer) {
+          state.skipIntroOnce = true;
+          if (wasIntro) {
+            clearIntroPlaybackState();
+          }
+        }
+        state.selectedQuality = qLabel;
+        if (state.progressMap[item.bot_id]) {
+          if (qUrl) state.progressMap[item.bot_id].url = qUrl;
+          if (seekAt > 1) state.progressMap[item.bot_id].currentTime = seekAt;
+          state.progressMap[item.bot_id].updatedAt = Date.now();
+          saveActiveProgress();
+        }
+        renderDetail(wasPlayer ? keepPlay : false);
+        if (typeof wpNotifyMediaChange === "function") wpNotifyMediaChange(true);
+      }
+
+      function renderQualityButtonsInto(btnsEl, curQual, item, btnClassName) {
+        if (!btnsEl) return;
+        btnsEl.innerHTML = "";
+        curQual.options.forEach(function (qOpt) {
+          const isAct = String(qOpt.label).toLowerCase() === String(curQual.label).toLowerCase();
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = btnClassName + (isAct ? " active" : "");
+          if (btnClassName === "hero-audio-btn") {
+            const lblSpan = document.createElement("span");
+            lblSpan.className = "lg-btn-label";
+            lblSpan.textContent = qOpt.label;
+            btn.appendChild(lblSpan);
+          } else {
+            btn.textContent = qOpt.label;
+          }
+          btn.addEventListener("click", function () {
+            if (isAct) return;
+            switchVideoQuality(qOpt, item);
+          });
+          btnsEl.appendChild(btn);
+        });
+      }
+
       function renderDetail(autoplay) {
         const item = state.selectedItem;
         if (!item) return;
@@ -12137,6 +12238,8 @@
           state.selectedAudioLang = curTrack.lang;
           state.selectedAudioStreamId = curTrack.stream_id || "";
         }
+        const curQual = getEffectiveQualitySelection(curEp);
+        const hasMultiQualities = curQual.options.length > 1;
 
         const hasMultiAudioTracks = curTrack.tracks.length > 1;
         const heroAudioBar = document.getElementById("heroAudioTrackBar");
@@ -12151,6 +12254,18 @@
           }
         }
 
+        const heroQualityBar = document.getElementById("heroQualityBar");
+        const heroQualityBtns = document.getElementById("heroQualityBtns");
+        if (heroQualityBar && heroQualityBtns) {
+          if (!isPlayerMode && hasMultiQualities) {
+            renderQualityButtonsInto(heroQualityBtns, curQual, item, "hero-audio-btn");
+            heroQualityBar.classList.add("visible");
+          } else {
+            heroQualityBtns.innerHTML = "";
+            heroQualityBar.classList.remove("visible");
+          }
+        }
+
         const audioBar = document.getElementById("audioTrackBar");
         const audioBtns = document.getElementById("audioTrackBtns");
         if (audioBar && audioBtns) {
@@ -12160,6 +12275,18 @@
           } else {
             audioBtns.innerHTML = "";
             audioBar.style.display = "none";
+          }
+        }
+
+        const qualityBar = document.getElementById("qualityTrackBar");
+        const qualityBtns = document.getElementById("qualityTrackBtns");
+        if (qualityBar && qualityBtns) {
+          if (isPlayerMode && hasMultiQualities) {
+            renderQualityButtonsInto(qualityBtns, curQual, item, "audio-track-btn");
+            qualityBar.style.display = "flex";
+          } else {
+            qualityBtns.innerHTML = "";
+            qualityBar.style.display = "none";
           }
         }
 
@@ -12358,7 +12485,8 @@
         const playBtn = document.getElementById("playNowBtn");
         const playLabelEl = document.getElementById("playNowLabel") || playBtn;
         const prog = state.progressMap[item.bot_id];
-        const streamUrl = curTrack.url ? normalizeStreamUrl(curTrack.url) : "";
+        const effectiveRawStreamUrl = (curQual && curQual.url) ? curQual.url : (curTrack.url || "");
+        const streamUrl = effectiveRawStreamUrl ? normalizeStreamUrl(effectiveRawStreamUrl) : "";
         const pendingSeek = Number(state.pendingLangSeekTime || 0);
         const canResume = Boolean(
           pendingSeek > 1 ||
@@ -13526,7 +13654,7 @@
         ensureLiquidGlassReady().then(function (ready) {
           if (!ready || !state.selectedItem || state.metaOpen) return;
           const app = getCurrentLgAppearance();
-          const pillNodes = document.querySelectorAll("#heroAudioTrackBtns .hero-audio-btn:not(.active), #seasonTabs .season-tab:not(.active)");
+          const pillNodes = document.querySelectorAll("#heroAudioTrackBtns .hero-audio-btn:not(.active), #heroQualityBtns .hero-audio-btn:not(.active), #seasonTabs .season-tab:not(.active)");
           pillNodes.forEach(function (el) {
             if (!isElActuallyVisible(el)) return;
             const mounted = mountLgButton(el, {

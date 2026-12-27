@@ -1103,7 +1103,7 @@ class AniLibertyManager:
                         "audio_tracks": [
                             {
                                 "lang": "ru",
-                                "label": f"AniLibria ({dl_info.get('quality') or qual_pref}p)",
+                                "label": "AniLibria",
                                 "voice": "AniLibria",
                                 "stream_id": stream_tok,
                                 "code": stream_tok,
@@ -1121,22 +1121,27 @@ class AniLibertyManager:
                     stream_tok = f"al{rid}e{ord_str}"
                     if norm_stream_filter and stream_tok.lower() != norm_stream_filter:
                         continue
-                    # Build quality tracks (so users can switch 1080p/720p/480p in AniLiberty mode too)
-                    q_order = ("1080", "720", "480") if qual_pref == "1080" else ("720", "1080", "480")
-                    audio_tracks = []
-                    for qk in q_order:
+                    qualities_out: dict[str, str] = {}
+                    for qk in ("1080", "720", "480"):
                         qu = str(hls_map.get(qk) or "").strip()
                         if qu:
-                            audio_tracks.append({
-                                "lang": "ru",
-                                "label": f"AniLibria {qk}p",
-                                "voice": "AniLibria",
-                                "quality": f"{qk}p",
-                                "stream_id": f"{stream_tok}q{qk}" if qk != picked_q else stream_tok,
-                                "code": stream_tok,
-                                "url": qu,
-                                "is_hls": True,
-                            })
+                            qualities_out[f"{qk}p"] = qu
+                    for qk, qv in hls_map.items():
+                        qu = str(qv or "").strip()
+                        qkey = f"{qk}p" if not str(qk).endswith("p") else str(qk)
+                        if qu and qkey not in qualities_out:
+                            qualities_out[qkey] = qu
+                    audio_tracks = [
+                        {
+                            "lang": "ru",
+                            "label": "AniLibria",
+                            "voice": "AniLibria",
+                            "stream_id": stream_tok,
+                            "code": stream_tok,
+                            "url": picked_url,
+                            "is_hls": True,
+                        }
+                    ]
                     ep_item = {
                         "number": ep_num_out,
                         "stream_id": stream_tok,
@@ -1148,7 +1153,7 @@ class AniLibertyManager:
                         "quality": f"{picked_q}p",
                         "source": "aniliberty",
                         "is_hls": True,
-                        "qualities": {f"{k}p": v for k, v in hls_map.items() if v},
+                        "qualities": qualities_out,
                         "audio_tracks": audio_tracks,
                     }
                     eps_out.append(ep_item)
