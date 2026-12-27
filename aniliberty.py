@@ -410,6 +410,98 @@ def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+def _format_duration_clock(seconds: int | float | None) -> str:
+    try:
+        s = int(round(float(seconds or 0)))
+    except Exception:
+        s = 0
+    if s <= 0:
+        return ""
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h > 0:
+        return f"{h}:{m:02d}:{sec:02d}"
+    return f"{m}:{sec:02d}"
+
+
+async def _probe_video_and_thumb(
+    video_path: Path,
+    *,
+    fallback_quality: str = "1080",
+) -> tuple[int, int, int, Path | None]:
+    """
+    Probe duration/width/height via ffprobe and extract a compact JPEG thumbnail (<=320px wide)
+    so Telegram displays a proper player preview + duration instead of 0:00 grey box.
+    """
+    default_h = 1080 if str(fallback_quality) == "1080" else (720 if str(fallback_quality) == "720" else 480)
+    default_w = round(default_h * 16 / 9)
+    duration = 0
+    width = default_w
+    height = default_h
+
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin and video_path.exists():
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffprobe_bin,
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height:format=duration",
+                "-of", "json",
+                str(video_path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+            if proc.returncode == 0 and out_b:
+                info = json.loads(out_b.decode("utf-8", errors="ignore") or "{}")
+                streams = info.get("streams") or []
+                if streams and isinstance(streams[0], dict):
+                    w_val = int(streams[0].get("width") or 0)
+                    h_val = int(streams[0].get("height") or 0)
+                    if w_val > 0 and h_val > 0:
+                        width, height = w_val, h_val
+                fmt = info.get("format") or {}
+                d_val = float(fmt.get("duration") or 0.0)
+                if d_val > 0:
+                    duration = int(round(d_val))
+        except Exception:
+            pass
+
+    thumb_path: Path | None = None
+    if _ffmpeg_available() and video_path.exists():
+        cand_thumb = video_path.with_suffix(".thumb.jpg")
+        seek_s = 12.0 if duration > 30 else (max(1.0, duration * 0.25) if duration > 4 else 0.5)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-ss", f"{seek_s:.1f}",
+                "-i", str(video_path),
+                "-frames:v", "1",
+                "-vf", "scale=320:-2",
+                "-q:v", "4",
+                str(cand_thumb),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=12.0)
+            if proc.returncode == 0 and cand_thumb.exists() and 100 < cand_thumb.stat().st_size <= 200_000:
+                thumb_path = cand_thumb
+            elif cand_thumb.exists():
+                cand_thumb.unlink(missing_ok=True)
+        except Exception:
+            try:
+                if cand_thumb.exists():
+                    cand_thumb.unlink()
+            except Exception:
+                pass
+
+    return duration, width, height, thumb_path
+
+
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -732,6 +824,7 @@ class AniLibertyManager:
         default_mode: str = "aniliberty",
         default_quality: str = "1080",
         on_catalog_changed: Optional[Callable[[], None]] = None,
+        get_base_url: Optional[Callable[[], str]] = None,
     ) -> None:
         raw_base = str(api_base or "").strip().rstrip("/")
         if raw_base and _is_safe_http_url(raw_base):
@@ -746,6 +839,7 @@ class AniLibertyManager:
         self.state_file = state_file
         self.topics_file = topics_file
         self._on_catalog_changed = on_catalog_changed
+        self._get_base_url = get_base_url
 
         self.version = 0
         self.catalog: dict[str, dict[str, Any]] = {}  # str(release_id) -> normalized release dict
@@ -1763,6 +1857,79 @@ class AniLibertyManager:
                         pass
         return None
 
+    def _build_release_site_url(self, rel: dict[str, Any], anime_code: str) -> str:
+        base = ""
+        if callable(self._get_base_url):
+            try:
+                base = str(self._get_base_url() or "").strip().rstrip("/")
+            except Exception:
+                base = ""
+        if not base:
+            return ""
+        slug = f"{_safe_filename_slug(rel.get('alias') or rel.get('title') or anime_code, 60)}-{anime_code.lower()}"
+        return f"{base}/film/{slug}"
+
+    def _build_episode_caption(
+        self,
+        *,
+        rel: dict[str, Any],
+        ord_str: str,
+        ep_name: str,
+        anime_code: str,
+        actual_q: str,
+        size_str: str,
+        duration_sec: int = 0,
+        stream_tok: str = "",
+    ) -> str:
+        rid = int(rel["id"])
+        title_s = str(rel.get("title") or f"Аниме #{rid}")[:140]
+        tag_code = anime_code.replace("-", "_")
+        dur_str = _format_duration_clock(duration_sec)
+        site_url = self._build_release_site_url(rel, anime_code)
+
+        base_url = ""
+        if callable(self._get_base_url):
+            try:
+                base_url = str(self._get_base_url() or "").strip().rstrip("/")
+            except Exception:
+                base_url = ""
+        watch_url = f"{base_url}/watch/{stream_tok}" if (base_url and stream_tok) else ""
+
+        vid_parts = [f"<code>{actual_q}p</code>"]
+        if dur_str:
+            vid_parts.append(f"⏱ <code>{dur_str}</code>")
+        if size_str:
+            vid_parts.append(f"📦 <code>{size_str}</code>")
+
+        lines = [
+            f"🎬 <b>{html_escape(title_s)}</b> — {ord_str} серия",
+        ]
+        if ep_name:
+            lines.append(f"<i>«{html_escape(ep_name[:120])}»</i>")
+        lines.append("")
+        lines.append(f"🆔 <b>Аниме:</b> <code>{anime_code}</code> • #{tag_code} • #al{rid}")
+        if stream_tok:
+            lines.append(f"🔑 <b>Код серии:</b> <code>{html_escape(stream_tok)}</code> • <code>s1e{ord_str}</code>")
+        else:
+            lines.append(f"📺 <b>Серия:</b> <code>s1e{ord_str}</code>")
+        lines.append(f"🎞 <b>Видео:</b> {' • '.join(vid_parts)}")
+        lines.append("🎙 <b>Озвучка:</b> AniLibria")
+        if watch_url:
+            esc_w = html_escape(watch_url)
+            lines.append(f"▶️ <b>Плеер:</b> <a href=\"{esc_w}\">{esc_w}</a>")
+        if site_url:
+            esc_s = html_escape(site_url)
+            lines.append(f"🌐 <b>Сайт:</b> <a href=\"{esc_s}\">{esc_s}</a>")
+
+        caption = "\n".join(lines)
+        if len(caption) > 1000:
+            lines = [ln for ln in lines if not ln.startswith("<i>«")]
+            caption = "\n".join(lines)
+        if len(caption) > 1000:
+            lines = [ln for ln in lines if not ln.startswith("🌐 ")]
+            caption = "\n".join(lines)
+        return caption
+
     async def _send_release_poster(
         self,
         *,
@@ -1777,13 +1944,40 @@ class AniLibertyManager:
         anime_code = self.assign_anime_code(rid)
         poster_tag = anime_code.replace("-", "_")
         poster_url = str(rel.get("poster") or "").strip()
-        caption = (
-            f"🎬 <b>{html_escape(str(rel.get('title') or ''))}</b>"
-            + (f" ({rel['year']})" if rel.get("year") else "")
-            + f"\n🆔 <code>{anime_code}</code> • #{poster_tag} • #al{rid}"
-            + (f"\n<i>{html_escape(str(rel.get('original_title')))}</i>" if rel.get("original_title") else "")
-            + (f"\nЖанры: {', '.join(rel.get('genres') or [])}" if rel.get("genres") else "")
-        )
+        site_url = self._build_release_site_url(rel, anime_code)
+
+        title_s = str(rel.get("title") or f"Аниме #{rid}")[:160]
+        orig_s = str(rel.get("original_title") or "").strip()[:140]
+        genres_list = [str(g).strip() for g in (rel.get("genres") or []) if str(g).strip()][:5]
+
+        lines = [
+            f"🎬 <b>{html_escape(title_s)}</b>" + (f" ({rel['year']})" if rel.get("year") else ""),
+            "",
+            f"📂 <b>Категория:</b> Аниме" + (" · Онгоинг" if rel.get("is_ongoing") else ""),
+            f"🆔 <b>ID:</b> <code>{anime_code}</code> • #{poster_tag} • #al{rid}",
+        ]
+        if orig_s:
+            lines.append(f"<i>{html_escape(orig_s)}</i>")
+        if genres_list:
+            lines.append(f"🎭 <b>Жанры:</b> {html_escape(', '.join(genres_list))}")
+        if site_url:
+            esc_site = html_escape(site_url)
+            lines.append(f"🌐 <b>Сайт:</b> <a href=\"{esc_site}\">{esc_site}</a>")
+        if poster_url:
+            lines.append(f"🔗 <b>Постер:</b> <code>{html_escape(poster_url)}</code>")
+
+        caption = "\n".join(lines)
+        # Keep caption strictly <= 1020 chars without breaking HTML tags
+        if len(caption) > 1000 and poster_url:
+            lines = [ln for ln in lines if not ln.startswith("🎭 ")]
+            caption = "\n".join(lines)
+        if len(caption) > 1000:
+            lines = [ln for ln in lines if not ln.startswith("<i>")]
+            caption = "\n".join(lines)
+        if len(caption) > 1000:
+            lines = [ln for ln in lines if not ln.startswith("🔗 ")]
+            caption = "\n".join(lines)
+
         send_kwargs: dict[str, Any] = {"parse_mode": "html"}
         if posters_tid:
             send_kwargs["reply_to"] = posters_tid
@@ -1795,7 +1989,7 @@ class AniLibertyManager:
                     sent = await bot_client.send_file(
                         anime_chat_id,
                         photo_buf,
-                        caption=caption[:1020],
+                        caption=caption,
                         force_document=False,
                         **send_kwargs,
                     )
@@ -1982,16 +2176,37 @@ class AniLibertyManager:
 
                     anime_code = self.assign_anime_code(rid)
                     ep_name = str(ep.get("name") or "").strip()
-                    caption_lines = [
-                        f"🎬 <b>{html_escape(title_ru)}</b> — {ord_str} серия ({actual_q}p)",
-                    ]
-                    if ep_name:
-                        caption_lines.append(f"<i>{html_escape(ep_name)}</i>")
-                    caption_lines.append(f"<code>{anime_code}</code> • #{anime_code.replace('-', '_')} • #al{rid} • s1e{ord_str} • {size_str}")
-                    caption = "\n".join(caption_lines)[:1020]
+                    vid_dur, vid_w, vid_h, thumb_path = await _probe_video_and_thumb(
+                        file_path,
+                        fallback_quality=actual_q,
+                    )
+                    caption = self._build_episode_caption(
+                        rel=rel,
+                        ord_str=ord_str,
+                        ep_name=ep_name,
+                        anime_code=anime_code,
+                        actual_q=actual_q,
+                        size_str=size_str,
+                        duration_sec=vid_dur,
+                    )
+                    video_attrs = None
+                    try:
+                        from telethon.tl.types import DocumentAttributeVideo  # type: ignore
+
+                        video_attrs = [
+                            DocumentAttributeVideo(
+                                duration=max(0, int(vid_dur)),
+                                w=max(1, int(vid_w)),
+                                h=max(1, int(vid_h)),
+                                supports_streaming=True,
+                            )
+                        ]
+                    except Exception:
+                        video_attrs = None
 
                     upload_ok = False
                     sent_msg = None
+                    sent_client = bot_client
                     upload_err = ""
                     uploaded_by = "main"
                     _perm_markers = (
@@ -2033,6 +2248,10 @@ class AniLibertyManager:
                                 "parse_mode": "html",
                                 "supports_streaming": True,
                             }
+                            if video_attrs:
+                                send_kw["attributes"] = video_attrs
+                            if thumb_path is not None and thumb_path.exists():
+                                send_kw["thumb"] = str(thumb_path)
                             if topic_tid:
                                 send_kw["reply_to"] = topic_tid
                             self.state["current_step"] = f"загружаю через {w_label} ({size_str}, {actual_q}p)"
@@ -2045,6 +2264,7 @@ class AniLibertyManager:
                             try:
                                 sent_msg = await w_client.send_file(anime_chat_id, str(file_path), **send_kw)
                                 upload_ok = True
+                                sent_client = w_client
                                 uploaded_by = w_label
                                 self._last_upload_worker = w_label
                                 break
@@ -2093,12 +2313,13 @@ class AniLibertyManager:
                         else:
                             await asyncio.sleep(3.0 * (attempt_round + 1))
 
-                    # Delete temp file immediately after upload attempt
-                    try:
-                        if file_path.exists():
-                            file_path.unlink()
-                    except Exception:
-                        pass
+                    # Delete temp video & thumbnail immediately after upload attempt
+                    for tmp_p in (file_path, thumb_path):
+                        try:
+                            if tmp_p is not None and tmp_p.exists():
+                                tmp_p.unlink()
+                        except Exception:
+                            pass
 
                     if not upload_ok or sent_msg is None:
                         prev_f = self.state["failed_episodes"].get(ep_key) or {}
@@ -2115,6 +2336,41 @@ class AniLibertyManager:
                         continue
 
                     msg_id = int(sent_msg.id)
+                    pref_str = (anime_id_prefix or "a").strip() or "a"
+                    stream_tok = f"{pref_str}{msg_id}"
+
+                    # Update video caption with exact stream code (a{msg_id}) & player link
+                    final_caption = self._build_episode_caption(
+                        rel=rel,
+                        ord_str=ord_str,
+                        ep_name=ep_name,
+                        anime_code=anime_code,
+                        actual_q=actual_q,
+                        size_str=size_str,
+                        duration_sec=vid_dur,
+                        stream_tok=stream_tok,
+                    )
+                    try:
+                        await sent_client.edit_message(
+                            anime_chat_id,
+                            msg_id,
+                            final_caption,
+                            parse_mode="html",
+                            link_preview=False,
+                        )
+                    except Exception:
+                        if sent_client is not bot_client and bot_client is not None:
+                            try:
+                                await bot_client.edit_message(
+                                    anime_chat_id,
+                                    msg_id,
+                                    final_caption,
+                                    parse_mode="html",
+                                    link_preview=False,
+                                )
+                            except Exception:
+                                pass
+
                     self.state["downloaded_episodes"][ep_key] = {
                         "msg_id": msg_id,
                         "storage": "anime",
@@ -2122,6 +2378,7 @@ class AniLibertyManager:
                         "quality": actual_q,
                         "size": file_size,
                         "size_str": size_str,
+                        "duration": vid_dur,
                         "title": title_ru,
                         "uploaded_by": uploaded_by,
                         "updated_at": _utc_now_iso(),

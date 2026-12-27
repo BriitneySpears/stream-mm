@@ -814,6 +814,7 @@ aniliberty_mgr = AniLibertyManager(
     default_mode=ANIME_DEFAULT_MODE,
     default_quality=ANIME_DEFAULT_QUALITY,
     on_catalog_changed=_invalidate_all_runtime_caches,
+    get_base_url=lambda: FQDN,
 )
 aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
 
