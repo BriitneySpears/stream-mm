@@ -642,10 +642,10 @@ class MetadataVault:
                 params.append(media_type)
             if q:
                 clauses.append(
-                    "(kino_id = ? OR lower(coalesce(imdb_id,'')) = ? OR site_id = ? "
+                    "(upper(kino_id) = ? OR lower(coalesce(imdb_id,'')) = ? OR site_id = ? "
                     "OR title_ru LIKE ? OR title_en LIKE ? OR original_title LIKE ?)"
                 )
-                params.extend([q_low, q_low, q, like, like, like])
+                params.extend([q.upper(), q_low, q, like, like, like])
             where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             params.append(max(1, min(int(limit), 100)))
             rows = conn.execute(
