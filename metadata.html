@@ -26,9 +26,9 @@
       --ok: #34d399;
       --warn: #f59e0b;
       --err: #f87171;
-      --radius-lg: 18px;
-      --radius-md: 12px;
-      --radius-sm: 9px;
+      --radius-lg: 24px;
+      --radius-md: 18px;
+      --radius-sm: 12px;
       --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
       --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
       --ease: cubic-bezier(0.16, 1, 0.3, 1);
@@ -152,9 +152,9 @@
       align-items: center;
       justify-content: center;
       gap: 8px;
-      min-height: 42px;
-      padding: 0 16px;
-      border-radius: var(--radius-md);
+      min-height: 44px;
+      padding: 0 20px;
+      border-radius: 9999px;
       border: 1px solid var(--line-strong);
       background: var(--surface);
       color: var(--text);
@@ -188,9 +188,9 @@
 
     .btn.sm {
       min-height: 36px;
-      padding: 0 12px;
+      padding: 0 15px;
       font-size: 12.5px;
-      border-radius: var(--radius-sm);
+      border-radius: 9999px;
     }
 
     /* Intro / Hero */
@@ -330,8 +330,8 @@
     /* Poster Grid */
     .poster-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
-      gap: 22px 16px;
+      grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+      gap: 26px 20px;
     }
 
     .movie-card {
@@ -450,21 +450,105 @@
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
+    }
+
+    .detail-banner {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 21 / 9;
+      max-height: 440px;
+      border-radius: 28px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      margin-bottom: 28px;
+    }
+
+    .detail-banner img.detail-banner-bg {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 25%;
+      display: block;
+    }
+
+    .detail-banner-scrim {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(180deg, rgba(5, 5, 7, 0.08) 0%, rgba(5, 5, 7, 0.28) 52%, rgba(5, 5, 7, 0.9) 100%),
+        linear-gradient(90deg, rgba(5, 5, 7, 0.72) 0%, rgba(5, 5, 7, 0.12) 55%, rgba(5, 5, 7, 0) 100%);
+      pointer-events: none;
+    }
+
+    .detail-banner-content {
+      position: absolute;
+      left: clamp(20px, 3.5vw, 38px);
+      right: clamp(20px, 3.5vw, 38px);
+      bottom: clamp(18px, 3vw, 32px);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .detail-logo-img {
+      display: block;
+      max-height: clamp(54px, 9.5vw, 102px);
+      max-width: min(76%, 430px);
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      object-position: left bottom;
+      filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.7));
+    }
+
+    .detail-logo-standalone {
+      margin-bottom: 14px;
+      padding: 18px 24px;
+      border-radius: 24px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+    }
+
+    .detail-logo-standalone .detail-logo-img {
+      filter: none;
+      max-height: 76px;
+      max-width: min(100%, 360px);
+    }
+
+    .detail-banner-title {
+      font-size: clamp(26px, 4.2vw, 44px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.06;
+      margin: 0;
+      text-wrap: balance;
+      text-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+    }
+
+    .detail-banner-kicker {
+      font-size: 13px;
+      font-weight: 500;
+      color: rgba(245, 245, 247, 0.8);
     }
 
     .detail-hero {
       display: grid;
-      grid-template-columns: 260px minmax(0, 1fr);
+      grid-template-columns: 248px minmax(0, 1fr);
       gap: 32px;
       align-items: start;
-      margin-bottom: 36px;
+      margin-bottom: 40px;
     }
 
     .detail-poster {
       width: 100%;
       aspect-ratio: 2 / 3;
-      border-radius: var(--radius-lg);
+      border-radius: 24px;
       overflow: hidden;
       border: 1px solid var(--line-strong);
       background: var(--surface);
@@ -480,6 +564,87 @@
 
     .detail-main {
       min-width: 0;
+    }
+
+    /* Visual Media Gallery (Poster / Banner / Logo) */
+    .media-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .media-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .media-preview {
+      position: relative;
+      height: 184px;
+      width: 100%;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--surface-inset);
+    }
+
+    .media-preview.is-banner img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .media-preview.is-poster img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      padding: 10px;
+    }
+
+    .media-preview.is-logo {
+      background-color: #121318;
+      background-image:
+        linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    }
+
+    .media-preview.is-logo img {
+      max-width: 82%;
+      max-height: 76%;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+    }
+
+    .media-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 16px;
+      border-top: 1px solid var(--line);
+    }
+
+    .media-label {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .media-btns {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
     }
 
     .detail-kicker {
@@ -843,16 +1008,25 @@
     }
 
     @media (max-width: 820px) {
+      .detail-banner {
+        aspect-ratio: 16 / 9;
+        border-radius: 22px;
+        margin-bottom: 22px;
+      }
       .detail-hero {
         grid-template-columns: 1fr;
         gap: 20px;
       }
       .detail-poster {
-        max-width: 220px;
+        max-width: 210px;
+        border-radius: 20px;
+      }
+      .media-grid {
+        grid-template-columns: 1fr;
       }
       .poster-grid {
-        grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-        gap: 18px 12px;
+        grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+        gap: 20px 14px;
       }
     }
 
@@ -1277,6 +1451,8 @@
 
         const d = state.detail;
         const poster = safeUrl(d.poster_url);
+        const backdrop = safeUrl(d.backdrop_url);
+        const logo = safeUrl(d.logo_url);
         const title = d.title_ru || d.title_en || d.original_title || "Без названия";
         const kickerParts = [d.media_type === "tv" ? "Сериал" : "Фильм"];
         if (d.year) kickerParts.push(String(d.year));
@@ -1357,6 +1533,58 @@
             "</section>";
         }
 
+        const mediaItems = [];
+        if (poster) mediaItems.push({ label: "Постер", cls: "is-poster", url: poster });
+        if (backdrop) mediaItems.push({ label: "Баннер", cls: "is-banner", url: backdrop });
+        if (logo) mediaItems.push({ label: "Логотип", cls: "is-logo", url: logo });
+
+        let mediaHtml = "";
+        if (mediaItems.length) {
+          mediaHtml =
+            '<section class="section">' +
+              '<div class="section-head"><h2 class="section-title">Постер, баннер и логотип</h2></div>' +
+              '<div class="media-grid">' +
+                mediaItems.map(function (m, idx) {
+                  return (
+                    '<div class="media-card">' +
+                      '<div class="media-preview ' + m.cls + '">' +
+                        '<img src="' + esc(m.url) + '" alt="' + esc(title + " — " + m.label) + '" loading="lazy" referrerpolicy="no-referrer" />' +
+                      "</div>" +
+                      '<div class="media-meta">' +
+                        '<span class="media-label">' + esc(m.label) + "</span>" +
+                        '<div class="media-btns">' +
+                          '<a href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer" class="btn sm">Открыть</a>' +
+                          '<button type="button" class="btn sm" data-media-copy="' + idx + '">Копировать</button>' +
+                        "</div>" +
+                      "</div>" +
+                    "</div>"
+                  );
+                }).join("") +
+              "</div>" +
+            "</section>";
+        }
+
+        const bannerHtml = backdrop
+          ? '<section class="detail-banner">' +
+              '<img class="detail-banner-bg" src="' + esc(backdrop) + '" alt="' + esc(title) + '" referrerpolicy="no-referrer" />' +
+              '<div class="detail-banner-scrim"></div>' +
+              '<div class="detail-banner-content">' +
+                (logo
+                  ? '<img class="detail-logo-img" data-hero-logo src="' + esc(logo) + '" alt="' + esc(title) + '" referrerpolicy="no-referrer" />' +
+                    '<h1 class="detail-banner-title" data-hero-title-fallback style="display:none;">' + esc(title) + "</h1>"
+                  : '<h1 class="detail-banner-title">' + esc(title) + "</h1>") +
+                '<div class="detail-banner-kicker">' + esc(kickerParts.join(" · ")) + "</div>" +
+              "</div>" +
+            "</section>"
+          : "";
+
+        const mainTitleHtml = backdrop
+          ? ""
+          : (logo
+              ? '<div class="detail-logo-standalone"><img class="detail-logo-img" data-hero-logo src="' + esc(logo) + '" alt="' + esc(title) + '" referrerpolicy="no-referrer" /></div>' +
+                '<h1 class="detail-title" data-hero-title-fallback style="display:none;">' + esc(title) + "</h1>"
+              : '<h1 class="detail-title">' + esc(title) + "</h1>");
+
         const exportBase = "/api/metadata/item/" + encodeURIComponent(d.kino_id) + "/export";
 
         appRoot.innerHTML =
@@ -1364,13 +1592,15 @@
             '<button type="button" class="btn sm" id="backBtn">← Назад к списку</button>' +
             '<span class="mono" style="font-size:12.5px;color:var(--muted);">' + esc(d.kino_id) + (d.imdb_id ? " · " + esc(d.imdb_id) : "") + "</span>" +
           "</div>" +
+          bannerHtml +
           '<section class="detail-hero">' +
             '<div class="detail-poster">' +
               (poster ? '<img src="' + esc(poster) + '" alt="' + esc(title) + '" referrerpolicy="no-referrer" />' : '<div class="poster-fallback">' + esc(title) + "</div>") +
             "</div>" +
             '<div class="detail-main">' +
-              '<div class="detail-kicker">' + esc(kickerParts.join(" · ")) + "</div>" +
-              '<h1 class="detail-title">' + esc(title) + "</h1>" +
+              (backdrop ? "" : '<div class="detail-kicker">' + esc(kickerParts.join(" · ")) + "</div>") +
+              mainTitleHtml +
+              (backdrop ? '<h2 class="detail-title" style="font-size:clamp(22px,3vw,30px);margin-bottom:6px;">' + esc(title) + "</h2>" : "") +
               (d.title_en || d.original_title ? '<div class="detail-orig">' + esc([d.title_en, d.original_title].filter(function (v, i, arr) { return v && v !== title && arr.indexOf(v) === i; }).join(" · ")) + "</div>" : "") +
               (d.tagline_ru ? '<p class="detail-tagline">«' + esc(d.tagline_ru) + "»</p>" : "") +
               (d.overview_ru ? '<p class="detail-overview">' + esc(d.overview_ru) + "</p>" : '<p class="detail-overview" style="color:var(--muted);">Описание на русском отсутствует.</p>') +
@@ -1392,6 +1622,7 @@
               "</div>" +
             "</div>" +
           "</section>" +
+          mediaHtml +
           '<section class="section">' +
             '<div class="section-head"><h2 class="section-title">Идентификаторы и медиа-ссылки</h2></div>' +
             '<div class="kv-table">' + kvHtml + "</div>" +
@@ -1405,6 +1636,17 @@
             "</div>" +
             (state.showRawJson ? '<pre class="code-panel">' + esc(JSON.stringify(d, null, 2)) + "</pre>" : "") +
           "</section>";
+
+        const heroLogo = appRoot.querySelector("[data-hero-logo]");
+        if (heroLogo) {
+          heroLogo.addEventListener("error", function () {
+            const box = heroLogo.closest(".detail-logo-standalone");
+            if (box) box.style.display = "none";
+            else heroLogo.style.display = "none";
+            const fb = appRoot.querySelector("[data-hero-title-fallback]");
+            if (fb) fb.style.display = "";
+          });
+        }
 
         document.getElementById("backBtn").addEventListener("click", function () { switchView("explore"); });
         document.getElementById("copyJsonBtn").addEventListener("click", function () {
@@ -1420,9 +1662,21 @@
             if (row) copyText(row.copy, "Скопировано: " + row.label);
           });
         });
+        appRoot.querySelectorAll("[data-media-copy]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            const item = mediaItems[Number(btn.getAttribute("data-media-copy"))];
+            if (item) copyText(item.url, "Ссылка скопирована: " + item.label);
+          });
+        });
         appRoot.querySelectorAll(".cast-photo img").forEach(function (img) {
           img.addEventListener("error", function () {
             img.parentElement.textContent = (img.alt || "?").slice(0, 2).toUpperCase();
+          });
+        });
+        appRoot.querySelectorAll(".media-preview img").forEach(function (img) {
+          img.addEventListener("error", function () {
+            const card = img.closest(".media-card");
+            if (card) card.style.display = "none";
           });
         });
       }
