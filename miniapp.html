@@ -4758,32 +4758,32 @@
     }
 
     :root {
-      --nav-dock-bg: rgba(48, 48, 54, 0.62);
-      --nav-dock-border: rgba(255, 255, 255, 0.15);
+      --nav-dock-bg: rgba(34, 34, 40, 0.74);
+      --nav-dock-border: rgba(255, 255, 255, 0.11);
       --nav-dock-shadow: none;
-      --nav-pill-bg: rgba(255, 255, 255, 0.13);
+      --nav-pill-bg: rgba(255, 255, 255, 0.11);
       --nav-pill-shadow: none;
-      --nav-inactive-color: rgba(247, 247, 250, 0.96);
+      --nav-inactive-color: rgba(247, 247, 250, 0.94);
       --nav-active-color: #ee5087;
     }
 
     :root[data-theme="light"] {
-      --nav-dock-bg: rgba(242, 242, 246, 0.72);
-      --nav-dock-border: rgba(15, 23, 42, 0.10);
+      --nav-dock-bg: rgba(244, 244, 248, 0.82);
+      --nav-dock-border: rgba(15, 23, 42, 0.08);
       --nav-dock-shadow: none;
-      --nav-pill-bg: rgba(15, 23, 42, 0.08);
+      --nav-pill-bg: rgba(15, 23, 42, 0.07);
       --nav-pill-shadow: none;
       --nav-inactive-color: rgba(20, 22, 28, 0.86);
       --nav-active-color: #d63663;
     }
 
     :root[data-theme="dark"] {
-      --nav-dock-bg: rgba(48, 48, 54, 0.62);
-      --nav-dock-border: rgba(255, 255, 255, 0.15);
+      --nav-dock-bg: rgba(34, 34, 40, 0.74);
+      --nav-dock-border: rgba(255, 255, 255, 0.11);
       --nav-dock-shadow: none;
-      --nav-pill-bg: rgba(255, 255, 255, 0.13);
+      --nav-pill-bg: rgba(255, 255, 255, 0.11);
       --nav-pill-shadow: none;
-      --nav-inactive-color: rgba(247, 247, 250, 0.96);
+      --nav-inactive-color: rgba(247, 247, 250, 0.94);
       --nav-active-color: #ee5087;
     }
 
@@ -4802,8 +4802,7 @@
       transform: translate3d(0, 0, 0);
       backface-visibility: hidden;
       -webkit-backface-visibility: hidden;
-      will-change: transform;
-      transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .bottom-nav-inner {
@@ -4824,8 +4823,8 @@
       background: var(--nav-dock-bg);
       border: 1px solid var(--nav-dock-border);
       box-shadow: var(--nav-dock-shadow);
-      backdrop-filter: blur(30px) saturate(135%);
-      -webkit-backdrop-filter: blur(30px) saturate(135%);
+      backdrop-filter: blur(20px) saturate(125%);
+      -webkit-backdrop-filter: blur(20px) saturate(125%);
       transform: translateZ(0);
       backface-visibility: hidden;
       -webkit-backface-visibility: hidden;
@@ -4836,71 +4835,20 @@
       overflow: hidden;
     }
 
-    .bottom-nav-inner::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      pointer-events: none;
-      z-index: 0;
-      opacity: 0.045;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-    }
-
     @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
       .bottom-nav-inner {
-        background: rgba(34, 34, 38, 0.92);
+        background: rgba(34, 34, 40, 0.94);
       }
       :root[data-theme="light"] .bottom-nav-inner {
-        background: rgba(244, 244, 247, 0.94);
+        background: rgba(244, 244, 248, 0.95);
       }
     }
 
-    /* When @glass-hq/liquid-glass mounts, let its real WebGL2 engine + styles.css own 100% of the glass */
-    .bottom-nav-inner.lg-active {
-      --lg-tab-tint: #ee5087;
-      --lg-tab-bar-height: 62px;
-      --lg-tab-icon-size: 24px;
-      display: block;
-      flex: 1 1 auto;
-      min-width: 0;
-      width: 100%;
-      max-width: 288px;
-      height: var(--lg-tab-bar-height);
-      padding: 0;
-      border: none;
-      background: transparent;
-      box-shadow: none;
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      overflow: visible;
-      contain: none;
-      isolation: auto;
-      transform: none;
-      backface-visibility: visible;
-      -webkit-backface-visibility: visible;
-      touch-action: none;
-      color: #f7f7fa;
-      color-scheme: dark;
-    }
-
-    :root[data-theme="light"] .bottom-nav-inner.lg-active {
-      --lg-tab-tint: #d63663;
-      color: #111114;
-      color-scheme: light;
-    }
-
-    .bottom-nav-inner.lg-active::before,
-    .bottom-nav-inner.lg-active > .nav-indicator {
-      display: none !important;
-    }
-
-    .bottom-nav-inner.lg-tab-inactive > [data-lg-pill],
-    .bottom-nav-inner.lg-tab-inactive > .nav-indicator {
+    .bottom-nav-inner.is-tab-inactive > .nav-indicator {
       opacity: 0 !important;
     }
 
-    /* Separate circular Liquid Glass Search button beside bottom dock */
+    /* Separate circular matte glass Search button beside bottom dock */
     .bottom-search-btn {
       pointer-events: auto;
       position: relative;
@@ -4917,11 +4865,21 @@
       background: var(--nav-dock-bg);
       border: 1px solid var(--nav-dock-border);
       box-shadow: var(--nav-dock-shadow);
-      backdrop-filter: blur(30px) saturate(135%);
-      -webkit-backdrop-filter: blur(30px) saturate(135%);
-      transition: color 200ms var(--ease-out), transform 220ms var(--ease-spring);
+      backdrop-filter: blur(20px) saturate(125%);
+      -webkit-backdrop-filter: blur(20px) saturate(125%);
+      transform: translateZ(0);
+      transition: color 200ms var(--ease-out), transform 220ms var(--ease-spring), background-color 200ms var(--ease-out);
       user-select: none;
       -webkit-user-select: none;
+    }
+
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .bottom-search-btn {
+        background: rgba(28, 30, 36, 0.94);
+      }
+      :root[data-theme="light"] .bottom-search-btn {
+        background: rgba(246, 246, 250, 0.95);
+      }
     }
 
     .bottom-search-btn:focus-visible {
@@ -4945,154 +4903,8 @@
       transform: scale(1.04);
     }
 
-    .bottom-search-btn.lg-active {
-      border: none;
-      background: transparent;
-      box-shadow: none;
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      overflow: visible;
-      isolation: auto;
-      transform: none;
-      backface-visibility: visible;
-      -webkit-backface-visibility: visible;
-      color: #f7f7fa;
-      color-scheme: dark;
-      --lg-button-height: 62px;
-      --lg-button-padding: 0px;
-    }
-
-    :root[data-theme="light"] .bottom-search-btn.lg-active {
-      color: #111114;
-      color-scheme: light;
-    }
-
-    .bottom-search-btn.lg-active.active {
-      color: #ee5087;
-    }
-
-    :root[data-theme="light"] .bottom-search-btn.lg-active.active {
-      color: #d63663;
-    }
-
-    .bottom-search-btn:not(.lg-active):active {
+    .bottom-search-btn:active {
       transform: scale(0.92);
-    }
-
-    .bottom-nav-inner:not(.lg-active) > [data-lg-pill],
-    .bottom-nav-inner:not(.lg-active) > [data-lg-tabs="tinted"] {
-      display: none !important;
-    }
-
-    .bottom-nav-inner:not(.lg-active) > [data-lg-tabs] {
-      display: contents;
-    }
-
-    .bottom-nav-inner.lg-active > [data-lg-tabs] {
-      display: flex;
-      align-items: center;
-      height: 100%;
-      padding: 0 8px;
-      box-sizing: border-box;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab] {
-      flex: 1 1 0%;
-      width: auto;
-      min-width: 0;
-      height: calc(100% - 8px);
-      margin: 4px 0;
-      padding: 6px 4px 4px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 2px;
-      border: none;
-      background: transparent;
-      color: inherit;
-      font-size: 10.5px;
-      font-weight: 500;
-      line-height: 1.1;
-      cursor: pointer;
-      transition: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab]:not(.active):hover {
-      opacity: 1;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab]:not(.active):hover .nav-icon-wrap {
-      transform: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab] .nav-icon-wrap {
-      width: 24px;
-      height: 24px;
-      transition: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab] .nav-tab-label {
-      transition: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab] svg {
-      width: 24px;
-      height: 24px;
-      transition: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab].active .nav-icon-wrap,
-    .bottom-nav-inner.lg-active [data-lg-tab].active .nav-tab-label {
-      animation: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tab]:active .nav-icon-wrap {
-      transform: none;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs="tinted"] [data-lg-tab] {
-      color: var(--lg-tab-tint);
-      font-weight: 600;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs="tinted"] [data-lg-tab] .icon-outline {
-      opacity: 0;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs="tinted"] [data-lg-tab] .icon-solid {
-      opacity: 1;
-      transform: scale(1);
-    }
-
-    .bottom-nav-inner.lg-active:not([data-lg-lifted]) [data-lg-tabs]:not([data-lg-tabs="tinted"]) [data-lg-tab][data-selected] {
-      color: var(--lg-tab-tint);
-      font-weight: 600;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs]:not([data-lg-tabs="tinted"]) [data-lg-tab]:not([data-selected]) {
-      color: inherit;
-      font-weight: 500;
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs]:not([data-lg-tabs="tinted"]) [data-lg-tab][data-selected] .icon-solid {
-      opacity: 1;
-      transform: scale(1);
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs]:not([data-lg-tabs="tinted"]) [data-lg-tab][data-selected] .icon-outline {
-      opacity: 0;
-      transform: scale(0.86);
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs]:not([data-lg-tabs="tinted"]) [data-lg-tab]:not([data-selected]) .icon-solid {
-      opacity: 0;
-      transform: scale(0.82);
-    }
-
-    .bottom-nav-inner.lg-active [data-lg-tabs]:not([data-lg-tabs="tinted"]) [data-lg-tab]:not([data-selected]) .icon-outline {
-      opacity: 1;
-      transform: scale(1);
     }
 
     .nav-indicator {
@@ -5105,8 +4917,7 @@
       pointer-events: none;
       z-index: 1;
       transform: translate3d(0, 0, 0);
-      transition: transform 380ms cubic-bezier(0.22, 1.18, 0.36, 1), opacity 200ms var(--ease-out);
-      will-change: transform;
+      transition: transform 340ms cubic-bezier(0.22, 1.14, 0.36, 1), opacity 180ms var(--ease-out);
     }
 
     .nav-indicator.dragging {
@@ -5120,11 +4931,10 @@
       background: var(--nav-pill-bg);
       box-shadow: var(--nav-pill-shadow);
       transform-origin: center center;
-      will-change: transform;
     }
 
     .nav-indicator.stretching .nav-indicator-fill {
-      animation: navPillStretch 340ms cubic-bezier(0.22, 1, 0.36, 1);
+      animation: navPillStretch 320ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .nav-tab {
@@ -5148,7 +4958,7 @@
       min-width: 0;
       padding: 0 4px;
       white-space: nowrap;
-      transition: color 220ms var(--ease-out), opacity 180ms var(--ease-out);
+      transition: color 200ms var(--ease-out), opacity 180ms var(--ease-out);
     }
 
     .nav-tab:focus-visible {
@@ -5163,8 +4973,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      transition: transform 240ms var(--ease-spring);
-      will-change: transform;
+      transition: transform 220ms var(--ease-spring);
     }
 
     .nav-tab:active .nav-icon-wrap {
@@ -5177,18 +4986,18 @@
     }
 
     .nav-tab.active .nav-icon-wrap {
-      animation: navIconPop 340ms cubic-bezier(0.22, 1.24, 0.36, 1);
+      animation: navIconPop 300ms cubic-bezier(0.22, 1.24, 0.36, 1);
     }
 
     .nav-tab-label {
       max-width: 100%;
       overflow: hidden;
       text-overflow: ellipsis;
-      transition: transform 200ms var(--ease-out);
+      transition: transform 180ms var(--ease-out);
     }
 
     .nav-tab.active .nav-tab-label {
-      animation: navLabelShift 240ms var(--ease-out);
+      animation: navLabelShift 220ms var(--ease-out);
     }
 
     @media (hover: hover) {
@@ -5205,7 +5014,7 @@
       inset: 0;
       width: 25px;
       height: 25px;
-      transition: opacity 200ms var(--ease-out), transform 220ms var(--ease-out);
+      transition: opacity 180ms var(--ease-out), transform 200ms var(--ease-out);
     }
 
     .nav-tab .icon-solid {
@@ -5240,15 +5049,10 @@
       .bottom-nav-inner {
         height: 58px;
       }
-      .bottom-nav-inner.lg-active {
-        --lg-tab-bar-height: 58px;
-      }
-      .bottom-search-btn,
-      .bottom-search-btn.lg-active {
+      .bottom-search-btn {
         flex: 0 0 58px;
         width: 58px;
         height: 58px;
-        --lg-button-height: 58px;
       }
       .bottom-search-btn svg {
         width: 22px;
@@ -8468,82 +8272,51 @@
     </div>
 
     <nav class="bottom-nav" id="bottomNav" aria-label="Навигация">
-      <div class="bottom-nav-inner" id="bottomNavInner" role="tablist" data-lg-tabbar aria-label="Навигация">
-        <div class="nav-indicator" id="navIndicator" aria-hidden="true" data-lg-ignore>
+      <div class="bottom-nav-inner" id="bottomNavInner" role="tablist" aria-label="Навигация">
+        <div class="nav-indicator" id="navIndicator" aria-hidden="true">
           <div class="nav-indicator-fill"></div>
         </div>
-        <span data-lg-pill id="lgNavPill" aria-hidden="true" hidden></span>
-        <div data-lg-tabs id="lgNavRow">
-          <button class="nav-tab active" data-tab="catalog" data-lg-tab data-lg-item="catalog" data-selected role="tab" type="button" aria-label="Каталог" aria-selected="true">
-            <span class="nav-icon-wrap" data-lg-tab-icon aria-hidden="true">
-              <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3.1 10.6L11.15 3.6a1.35 1.35 0 0 1 1.7 0l3.15 2.75V4.95a.65.65 0 0 1 .65-.65h.95a.65.65 0 0 1 .65.65V8.3l2.65 2.3"></path>
-                <path d="M5.25 9.05V18.85A1.65 1.65 0 0 0 6.9 20.5h3.15v-5.2a1.95 1.95 0 0 1 3.9 0v5.2h3.15a1.65 1.65 0 0 0 1.65-1.65V9.05"></path>
-              </svg>
-              <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M11.15 3.45a1.35 1.35 0 0 1 1.7 0l3.15 2.6V5.25a.65.65 0 0 1 .65-.65h.7a.65.65 0 0 1 .65.65V7.7l3 2.5a.82.82 0 0 1-.52 1.45H19v7.45a1.65 1.65 0 0 1-1.65 1.65h-3.5V15.1a1.85 1.85 0 0 0-3.7 0v5.65H6.65A1.65 1.65 0 0 1 5 19.1v-7.45H3.52a.82.82 0 0 1-.52-1.45Z"></path>
-              </svg>
-            </span>
-            <span class="nav-tab-label" data-lg-tab-label>Каталог</span>
-          </button>
-          <button class="nav-tab" data-tab="library" data-lg-tab data-lg-item="library" role="tab" type="button" aria-label="Медиатека" aria-selected="false">
-            <span class="nav-icon-wrap" data-lg-tab-icon aria-hidden="true">
-              <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6.5 4.75C6.5 3.78 7.28 3 8.25 3h7.5C16.72 3 17.5 3.78 17.5 4.75V20.1c0 .58-.65.92-1.13.6L12 17.75 7.63 20.7c-.48.32-1.13-.02-1.13-.6V4.75Z"></path>
-              </svg>
-              <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M8 2.5C6.62 2.5 5.5 3.62 5.5 5v15.3c0 .62.69 1 1.22.65L12 17.5l5.28 3.45c.53.35 1.22-.03 1.22-.65V5c0-1.38-1.12-2.5-2.5-2.5H8Z"></path>
-              </svg>
-            </span>
-            <span class="nav-tab-label" data-lg-tab-label>Медиатека</span>
-          </button>
-          <button class="nav-tab" data-tab="profile" data-lg-tab data-lg-item="profile" role="tab" type="button" aria-label="Профиль" aria-selected="false">
-            <span class="nav-icon-wrap" data-lg-tab-icon aria-hidden="true">
-              <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="7.9" r="3.45"></circle>
-                <path d="M5.25 18.9C5.25 15.75 8.05 13.9 12 13.9s6.75 1.85 6.75 5c0 .9-.7 1.45-1.7 1.45H6.95c-1 0-1.7-.55-1.7-1.45Z"></path>
-              </svg>
-              <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
-                <circle cx="12" cy="7.8" r="3.6"></circle>
-                <path d="M5 19c0-3.35 2.95-5.25 7-5.25s7 1.9 7 5.25c0 1-.75 1.6-1.85 1.6H6.85C5.75 20.6 5 20 5 19Z"></path>
-              </svg>
-            </span>
-            <span class="nav-tab-label" data-lg-tab-label>Профиль</span>
-          </button>
-        </div>
-        <div data-lg-tabs="tinted" id="lgNavTinted" aria-hidden="true" inert>
-          <span class="nav-tab" data-lg-tab data-lg-item="catalog">
-            <span class="nav-icon-wrap" data-lg-tab-icon aria-hidden="true">
-              <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M11.15 3.45a1.35 1.35 0 0 1 1.7 0l3.15 2.6V5.25a.65.65 0 0 1 .65-.65h.7a.65.65 0 0 1 .65.65V7.7l3 2.5a.82.82 0 0 1-.52 1.45H19v7.45a1.65 1.65 0 0 1-1.65 1.65h-3.5V15.1a1.85 1.85 0 0 0-3.7 0v5.65H6.65A1.65 1.65 0 0 1 5 19.1v-7.45H3.52a.82.82 0 0 1-.52-1.45Z"></path>
-              </svg>
-            </span>
-            <span class="nav-tab-label" data-lg-tab-label>Каталог</span>
+        <button class="nav-tab active" data-tab="catalog" role="tab" type="button" aria-label="Каталог" aria-selected="true">
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3.1 10.6L11.15 3.6a1.35 1.35 0 0 1 1.7 0l3.15 2.75V4.95a.65.65 0 0 1 .65-.65h.95a.65.65 0 0 1 .65.65V8.3l2.65 2.3"></path>
+              <path d="M5.25 9.05V18.85A1.65 1.65 0 0 0 6.9 20.5h3.15v-5.2a1.95 1.95 0 0 1 3.9 0v5.2h3.15a1.65 1.65 0 0 0 1.65-1.65V9.05"></path>
+            </svg>
+            <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M11.15 3.45a1.35 1.35 0 0 1 1.7 0l3.15 2.6V5.25a.65.65 0 0 1 .65-.65h.7a.65.65 0 0 1 .65.65V7.7l3 2.5a.82.82 0 0 1-.52 1.45H19v7.45a1.65 1.65 0 0 1-1.65 1.65h-3.5V15.1a1.85 1.85 0 0 0-3.7 0v5.65H6.65A1.65 1.65 0 0 1 5 19.1v-7.45H3.52a.82.82 0 0 1-.52-1.45Z"></path>
+            </svg>
           </span>
-          <span class="nav-tab" data-lg-tab data-lg-item="library">
-            <span class="nav-icon-wrap" data-lg-tab-icon aria-hidden="true">
-              <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M8 2.5C6.62 2.5 5.5 3.62 5.5 5v15.3c0 .62.69 1 1.22.65L12 17.5l5.28 3.45c.53.35 1.22-.03 1.22-.65V5c0-1.38-1.12-2.5-2.5-2.5H8Z"></path>
-              </svg>
-            </span>
-            <span class="nav-tab-label" data-lg-tab-label>Медиатека</span>
+          <span class="nav-tab-label">Каталог</span>
+        </button>
+        <button class="nav-tab" data-tab="library" role="tab" type="button" aria-label="Медиатека" aria-selected="false">
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6.5 4.75C6.5 3.78 7.28 3 8.25 3h7.5C16.72 3 17.5 3.78 17.5 4.75V20.1c0 .58-.65.92-1.13.6L12 17.75 7.63 20.7c-.48.32-1.13-.02-1.13-.6V4.75Z"></path>
+            </svg>
+            <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M8 2.5C6.62 2.5 5.5 3.62 5.5 5v15.3c0 .62.69 1 1.22.65L12 17.5l5.28 3.45c.53.35 1.22-.03 1.22-.65V5c0-1.38-1.12-2.5-2.5-2.5H8Z"></path>
+            </svg>
           </span>
-          <span class="nav-tab" data-lg-tab data-lg-item="profile">
-            <span class="nav-icon-wrap" data-lg-tab-icon aria-hidden="true">
-              <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
-                <circle cx="12" cy="7.8" r="3.6"></circle>
-                <path d="M5 19c0-3.35 2.95-5.25 7-5.25s7 1.9 7 5.25c0 1-.75 1.6-1.85 1.6H6.85C5.75 20.6 5 20 5 19Z"></path>
-              </svg>
-            </span>
-            <span class="nav-tab-label" data-lg-tab-label>Профиль</span>
+          <span class="nav-tab-label">Медиатека</span>
+        </button>
+        <button class="nav-tab" data-tab="profile" role="tab" type="button" aria-label="Профиль" aria-selected="false">
+          <span class="nav-icon-wrap" aria-hidden="true">
+            <svg class="icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="7.9" r="3.45"></circle>
+              <path d="M5.25 18.9C5.25 15.75 8.05 13.9 12 13.9s6.75 1.85 6.75 5c0 .9-.7 1.45-1.7 1.45H6.95c-1 0-1.7-.55-1.7-1.45Z"></path>
+            </svg>
+            <svg class="icon-solid" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="7.8" r="3.6"></circle>
+              <path d="M5 19c0-3.35 2.95-5.25 7-5.25s7 1.9 7 5.25c0 1-.75 1.6-1.85 1.6H6.85C5.75 20.6 5 20 5 19Z"></path>
+            </svg>
           </span>
-        </div>
+          <span class="nav-tab-label">Профиль</span>
+        </button>
       </div>
       <button
         class="bottom-search-btn"
         id="bottomSearchBtn"
         type="button"
-        data-lg-button
         aria-label="Поиск"
         aria-pressed="false"
       >
@@ -13295,12 +13068,9 @@
       const bottomNavInner = document.getElementById("bottomNavInner");
       const bottomSearchBtn = document.getElementById("bottomSearchBtn");
       const navIndicator = document.getElementById("navIndicator");
-      const lgNavPill = document.getElementById("lgNavPill");
-      const navTabs = Array.prototype.slice.call(document.querySelectorAll('#lgNavRow .nav-tab'));
+      const navTabs = Array.prototype.slice.call(document.querySelectorAll("#bottomNavInner .nav-tab"));
       let activeNavKey = "catalog";
       let navStretchTimer = null;
-      let lgTabBar = null;
-      let lgSearchBtn = null;
 
       function getCurrentLgAppearance() {
         return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
@@ -13314,7 +13084,6 @@
       }
 
       function positionNavIndicator(index, animateStretch) {
-        if (lgTabBar) return;
         if (!navIndicator || !bottomNavInner || !navTabs.length) return;
         const innerW = bottomNavInner.clientWidth - 8;
         if (innerW <= 0) return;
@@ -13330,7 +13099,7 @@
           if (navStretchTimer) clearTimeout(navStretchTimer);
           navStretchTimer = setTimeout(function () {
             navIndicator.classList.remove("stretching");
-          }, 360);
+          }, 340);
         }
       }
 
@@ -13352,7 +13121,7 @@
         activeNavKey = resolvedKey;
         const nextIdx = getNavTabIndex(resolvedKey);
         if (bottomNavInner) {
-          bottomNavInner.classList.toggle("lg-tab-inactive", isSearch);
+          bottomNavInner.classList.toggle("is-tab-inactive", isSearch);
         }
         if (bottomSearchBtn) {
           bottomSearchBtn.classList.toggle("active", isSearch);
@@ -13360,25 +13129,16 @@
         }
         navTabs.forEach(function (el, i) {
           const isMatch = !isSearch && i === nextIdx;
-          if (!lgTabBar && isMatch && changed && animate) {
+          if (isMatch && changed && animate) {
             el.classList.remove("active");
             void el.offsetWidth;
           }
           el.classList.toggle("active", isMatch);
-          if (isMatch) {
-            el.setAttribute("data-selected", "");
-          } else {
-            el.removeAttribute("data-selected");
-          }
           el.setAttribute("aria-selected", isMatch ? "true" : "false");
           el.setAttribute("aria-current", isMatch ? "page" : "false");
         });
         if (!isSearch) {
-          if (lgTabBar) {
-            lgTabBar.select(resolvedKey);
-          } else {
-            positionNavIndicator(nextIdx, Boolean(animate && changed));
-          }
+          positionNavIndicator(nextIdx, Boolean(animate && changed));
         }
       }
 
@@ -14127,97 +13887,52 @@
         });
       }
 
-      if (bottomNavInner && lgNavPill) {
-        ensureLiquidGlassReady().then(function (ok) {
-          if (!ok) return;
-          const mod = lgEngineState.tabbarMod;
-          lgNavPill.hidden = false;
-          bottomNavInner.classList.add("lg-active");
-          try {
-            lgTabBar = mod.mountLiquidGlassTabBar(bottomNavInner, {
+      ensureLiquidGlassReady().then(function (ok) {
+        if (!ok) return;
+        try {
+          const topProfilePillEl = document.getElementById("kidModeTopBadge");
+          if (topProfilePillEl && !lgProfileBtn) {
+            lgProfileBtn = mountLgButton(topProfilePillEl, {
+              interactive: true,
               material: "regular",
-              appearance: getCurrentLgAppearance(),
+              appearance: "dark",
               radius: "capsule",
-              initialIndex: getNavTabIndex(activeNavKey),
-              onSelect: function (tabKey) {
-                haptic("light");
-                activateNavTab(tabKey || "catalog", true);
-              },
             });
-            if (bottomSearchBtn) {
-              lgSearchBtn = mountLgButton(bottomSearchBtn, {
-                interactive: true,
-                material: "regular",
-                appearance: getCurrentLgAppearance(),
-                radius: "capsule",
-              });
-            }
-            const topProfilePillEl = document.getElementById("kidModeTopBadge");
-            if (topProfilePillEl && !lgProfileBtn) {
-              lgProfileBtn = mountLgButton(topProfilePillEl, {
-                interactive: true,
-                material: "regular",
-                appearance: "dark",
-                radius: "capsule",
-              });
-            }
-            // Keep theme (light/dark) synchronized with document data-theme
-            if (typeof MutationObserver !== "undefined") {
-              const lgThemeObs = new MutationObserver(function () {
-                const app = getCurrentLgAppearance();
-                if (lgTabBar) {
-                  lgTabBar.update({ appearance: app });
-                }
-                if (lgSearchBtn) {
-                  lgSearchBtn.update({
-                    material: "regular",
-                    appearance: app,
-                    radius: "capsule",
-                  });
-                }
-                if (lgProfileBtn) {
-                  lgProfileBtn.update({
-                    material: "regular",
-                    appearance: "dark",
-                    radius: "capsule",
-                  });
-                }
-                if (state.metaOpen && typeof syncMetaLiquidGlass === "function") {
-                  syncMetaLiquidGlass();
-                } else if (state.selectedItem) {
-                  syncDetailLiquidGlass();
-                  if (typeof syncDetailDynamicPillGlass === "function") syncDetailDynamicPillGlass();
-                }
-              });
-              lgThemeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-            }
-          } catch (err) {
-            console.warn("Liquid Glass init fallback:", err);
-            lgNavPill.hidden = true;
-            bottomNavInner.classList.remove("lg-active");
-            lgTabBar = null;
-            if (bottomSearchBtn) bottomSearchBtn.classList.remove("lg-active");
-            if (lgSearchBtn) {
-              try { lgSearchBtn.remove(); } catch (e2) {}
-              lgSearchBtn = null;
-            }
-            if (lgProfileBtn) {
-              try { lgProfileBtn.remove(); } catch (e3) {}
-              lgProfileBtn = null;
-            }
           }
-        }).catch(function () {
-          // Graceful fallback to CSS glass dock if module cannot load
-        });
-      }
+          // Keep theme (light/dark) synchronized with document data-theme
+          if (typeof MutationObserver !== "undefined") {
+            const lgThemeObs = new MutationObserver(function () {
+              if (lgProfileBtn) {
+                lgProfileBtn.update({
+                  material: "regular",
+                  appearance: "dark",
+                  radius: "capsule",
+                });
+              }
+              if (state.metaOpen && typeof syncMetaLiquidGlass === "function") {
+                syncMetaLiquidGlass();
+              } else if (state.selectedItem) {
+                syncDetailLiquidGlass();
+                if (typeof syncDetailDynamicPillGlass === "function") syncDetailDynamicPillGlass();
+              }
+            });
+            lgThemeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+          }
+        } catch (err) {
+          console.warn("Liquid Glass init fallback:", err);
+          if (lgProfileBtn) {
+            try { lgProfileBtn.remove(); } catch (e3) {}
+            lgProfileBtn = null;
+          }
+        }
+      }).catch(function () {});
 
-      // Pointer scrub fallback for browsers without WebGL2/OffscreenCanvas
+      // Native lightweight pointer scrub + click handling for bottom tab bar
       let navPointerState = null;
       let suppressNavClickOnce = false;
 
       if (bottomNavInner && navIndicator) {
         bottomNavInner.addEventListener("pointerdown", function (e) {
-          if (lgTabBar) return;
           if (e.button && e.button !== 0) return;
           const rect = bottomNavInner.getBoundingClientRect();
           navPointerState = {
@@ -14231,11 +13946,11 @@
         });
 
         bottomNavInner.addEventListener("pointermove", function (e) {
-          if (lgTabBar) return;
           if (!navPointerState || e.pointerId !== navPointerState.pointerId) return;
           const dx = Math.abs(e.clientX - navPointerState.startX);
           if (!navPointerState.dragging && dx > 10) {
             navPointerState.dragging = true;
+            bottomNavInner.classList.remove("is-tab-inactive");
             navIndicator.classList.add("dragging");
             navIndicator.classList.remove("stretching");
             try { bottomNavInner.setPointerCapture(e.pointerId); } catch (err) {}
@@ -14257,7 +13972,6 @@
         });
 
         function finishNavPointer(e, canceled) {
-          if (lgTabBar) return;
           if (!navPointerState || e.pointerId !== navPointerState.pointerId) return;
           const wasDragging = navPointerState.dragging;
           const targetIdx = navPointerState.lastIdx;
@@ -14281,10 +13995,8 @@
         bottomNavInner.addEventListener("pointercancel", function (e) { finishNavPointer(e, true); });
       }
 
-      // Keyboard and fallback click handling (when @glass-hq/liquid-glass handles pointer, click.detail > 0 is ignored)
       navTabs.forEach(function (tabBtn) {
-        tabBtn.addEventListener("click", function (ev) {
-          if (lgTabBar && ev.detail !== 0) return;
+        tabBtn.addEventListener("click", function () {
           if (suppressNavClickOnce) return;
           haptic("light");
           activateNavTab(tabBtn.getAttribute("data-tab") || "catalog", true);

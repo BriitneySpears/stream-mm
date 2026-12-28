@@ -82,6 +82,13 @@ from aniliberty import (
     PRIORITY_LABELS as ANIME_PRIORITY_LABELS,
     parse_aniliberty_identifier,
 )
+from metadata_vault import (
+    MetadataVault,
+    SOURCE_MODE_LABELS as METADATA_SOURCE_LABELS,
+    VALID_CHUNK_SIZES as METADATA_CHUNK_SIZES,
+    VALID_SOURCE_MODES as METADATA_SOURCE_MODES,
+    build_csv_text as metadata_build_csv_text,
+)
 
 load_dotenv(override=True)
 
@@ -133,6 +140,7 @@ KINOPOISK_API_KEY = os.getenv("KINOPOISK_API_KEY", "").strip()
 KINOPOISK_API_PROVIDER = os.getenv("KINOPOISK_API_PROVIDER", "auto").strip()
 TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
 OMDB_API_KEY = os.getenv("OMDB_API_KEY", "").strip()
+METADATA_CHANNEL_RAW = os.getenv("METADATA_CHANNEL", "").strip()
 SEND_POSTER_TO_BIN = os.getenv("SEND_POSTER_TO_BIN", "true").strip().lower() not in ("0", "false", "no")
 API_SECRET = os.getenv("API_SECRET", "").strip()
 SITE_WEBHOOK_URL = os.getenv("SITE_WEBHOOK_URL", "").strip()
@@ -226,6 +234,9 @@ _DEVELOPER_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 _DEVELOPER_HTML_CACHE: dict[str, Any] = {"mtime": 0.0, "raw": b"", "gz": b""}
 _META_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meta.html")
 _META_HTML_CACHE: dict[str, Any] = {"mtime": 0.0, "raw": b"", "gz": b""}
+_METADATA_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "metadata.html")
+_METADATA_HTML_CACHE: dict[str, Any] = {"mtime": 0.0, "raw": b"", "gz": b""}
+_METADATA_SCHEMA_SQL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "metadata_supabase.sql")
 _tg_avatar_cache: dict[int, tuple[float, bytes | None, str]] = {}
 
 # Basic Validation
@@ -299,6 +310,17 @@ if ANIME_FORUM_GROUP and (ANIME_FORUM_GROUP == BIN_CHANNEL or (FORUM_GROUP and A
     )
     ANIME_FORUM_GROUP = None
 
+METADATA_CHANNEL: int | None = None
+if METADATA_CHANNEL_RAW:
+    try:
+        parsed_md_ch = parse_channel_id(METADATA_CHANNEL_RAW, "METADATA_CHANNEL")
+        if ANIME_FORUM_GROUP and parsed_md_ch == ANIME_FORUM_GROUP:
+            logger.warning("METADATA_CHANNEL cannot be ANIME_FORUM_GROUP; falling back to BIN_CHANNEL/ADMIN_ID.")
+        else:
+            METADATA_CHANNEL = parsed_md_ch
+    except ValueError:
+        logger.warning(f"Invalid METADATA_CHANNEL '{METADATA_CHANNEL_RAW}', falling back to BIN_CHANNEL/ADMIN_ID.")
+
 logger.info("Configuration Loaded:")
 logger.info(f"  FQDN: {FQDN}")
 logger.info(f"  BIN_CHANNEL: {BIN_CHANNEL} (legacy prefix={ID_PREFIX})")
@@ -306,6 +328,8 @@ if FORUM_GROUP:
     logger.info(f"  FORUM_GROUP: {FORUM_GROUP} (new uploads prefix={FORUM_ID_PREFIX})")
 if ANIME_FORUM_GROUP:
     logger.info(f"  ANIME_FORUM_GROUP: {ANIME_FORUM_GROUP} (isolated anime prefix={ANIME_ID_PREFIX})")
+if METADATA_CHANNEL:
+    logger.info(f"  METADATA_CHANNEL: {METADATA_CHANNEL}")
 if PUBLIC_CHANNEL:
     logger.info(f"  PUBLIC_CHANNEL: {PUBLIC_CHANNEL}")
 logger.info(f"  ID_PREFIX: {ID_PREFIX}")
@@ -821,6 +845,73 @@ aniliberty_mgr = AniLibertyManager(
     get_base_url=lambda: FQDN,
 )
 aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
+
+# Standalone Metadata Vault (harvester + Supabase exporter + live /metadata explorer)
+_md_site_cache: dict[str, Any] = {"ts": 0.0, "items": [], "by_tmdb": {}, "by_imdb": {}}
+
+
+def _refresh_md_site_index() -> dict[str, Any]:
+    now = time.monotonic()
+    if _md_site_cache["items"] and (now - _md_site_cache["ts"]) < 30.0:
+        return _md_site_cache
+    try:
+        items = _build_site_catalog_items(include_unbound=True)
+    except Exception:
+        items = []
+    by_tmdb: dict[tuple[str, int], dict[str, Any]] = {}
+    by_imdb: dict[str, dict[str, Any]] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        mt = "tv" if str(it.get("tmdb_type") or it.get("type") or "").lower() in ("tv", "сериал", "series", "аниме") else "movie"
+        info = {
+            "site_id": str(it.get("code") or it.get("bot_id") or ""),
+            "site_slug": str(it.get("seo_slug") or it.get("bot_id") or ""),
+            "kp_id": it.get("kp_id"),
+            "rating_imdb": it.get("rating_imdb"),
+        }
+        if it.get("tmdb_id"):
+            try:
+                by_tmdb[(mt, int(it["tmdb_id"]))] = info
+            except Exception:
+                pass
+        if it.get("imdb_id"):
+            by_imdb[str(it["imdb_id"]).strip().lower()] = info
+    _md_site_cache["ts"] = now
+    _md_site_cache["items"] = items
+    _md_site_cache["by_tmdb"] = by_tmdb
+    _md_site_cache["by_imdb"] = by_imdb
+    return _md_site_cache
+
+
+def _metadata_site_lookup(tmdb_id: int | None, imdb_id: str | None, media_type: str) -> dict[str, Any] | None:
+    idx = _refresh_md_site_index()
+    if tmdb_id:
+        mt = "tv" if str(media_type).lower() == "tv" else "movie"
+        hit = idx["by_tmdb"].get((mt, int(tmdb_id)))
+        if hit:
+            return hit
+        other = "movie" if mt == "tv" else "tv"
+        hit = idx["by_tmdb"].get((other, int(tmdb_id)))
+        if hit:
+            return hit
+    if imdb_id:
+        hit = idx["by_imdb"].get(str(imdb_id).strip().lower())
+        if hit:
+            return hit
+    return None
+
+
+def _metadata_site_iter() -> list[dict[str, Any]]:
+    return list(_refresh_md_site_index()["items"])
+
+
+metadata_vault = MetadataVault(
+    tmdb_api_key=TMDB_API_KEY,
+    schema_sql_path=_METADATA_SCHEMA_SQL_PATH,
+    site_lookup_cb=_metadata_site_lookup,
+    site_catalog_iter_cb=_metadata_site_iter,
+)
 
 CATALOG_FILE = "catalog.json"
 
@@ -5877,6 +5968,8 @@ async def handle_callbacks(event):
     if data == "noop":
         await event.answer()
         return
+    if data.startswith("md:"):
+        return
 
     if data == "cap:refresh":
         uid = event.sender_id
@@ -6742,6 +6835,212 @@ async def _handle_anime_callback(event, data: str) -> None:
     await event.answer()
 
 
+def _metadata_target_chat() -> int:
+    return METADATA_CHANNEL or BIN_CHANNEL or ADMIN_ID
+
+
+async def _notify_admin_metadata(text_html: str) -> None:
+    if not ADMIN_ID or not bot.is_connected():
+        return
+    try:
+        await bot.send_message(ADMIN_ID, text_html, parse_mode="html", link_preview=False)
+    except Exception as e:
+        logger.debug(f"Metadata notify error: {e}")
+
+
+def _build_metadata_panel_payload() -> tuple[str, list]:
+    st = metadata_vault.get_public_status()
+    target_ch = _metadata_target_chat()
+    if target_ch == METADATA_CHANNEL and METADATA_CHANNEL:
+        target_label = f"METADATA_CHANNEL (<code>{METADATA_CHANNEL}</code>)"
+    elif target_ch == BIN_CHANNEL:
+        target_label = f"BIN_CHANNEL (<code>{BIN_CHANNEL}</code>)"
+    else:
+        target_label = f"ЛС админа (<code>{target_ch}</code>)"
+
+    if st["paused"]:
+        state_lbl = "⏸ Пауза"
+    elif st["running"]:
+        state_lbl = "🟢 Идёт выгрузка"
+    elif st["stage"] == "completed":
+        state_lbl = "✅ Завершено"
+    elif st["stage"] == "error":
+        state_lbl = "⚠️ Ошибка"
+    else:
+        state_lbl = "⚪️ Ожидание"
+
+    src_mode = st["source_mode"]
+    chunk_sz = int(st["chunk_size"])
+    err_line = f"\n⚠️ <b>Ошибка:</b> <code>{html.escape(st['last_error'])}</code>" if st["last_error"] else ""
+    text = (
+        f"🗄 <b>Kino+ Metadata Vault (база метаданных)</b>\n"
+        f"<i>Отдельная выгрузка полных карточек (kino_id, TMDB, IMDb, RU/EN, актёры, постеры) в Telegram для Supabase/PostgreSQL.</i>\n\n"
+        f"• Статус: <b>{state_lbl}</b>\n"
+        f"• TMDB ключ: <code>{'ok' if st['tmdb_configured'] else 'не задан'}</code>\n"
+        f"• Источник: <b>{html.escape(st['source_label'])}</b>\n"
+        f"• Куда шлём: {target_label}\n"
+        f"• Размер части: <code>{chunk_sz:,}</code> (<code>.jsonl.gz</code> + <code>.csv.gz</code>)\n"
+        f"• Прогресс: <code>{st['harvested_total']:,}</code> / <code>{st['queue_total']:,}</code> (<code>{st['progress_pct']:.1f}%</code>)\n"
+        f"• В текущем куске: <code>{st['current_chunk_count']:,}</code> · скорость: <code>{st['speed_rps']} /с</code>\n"
+        f"• Загружено файлов: <code>{st['batches_sent']}</code> (<code>{st['total_uploaded_label']}</code>)\n"
+        f"• Временный диск VPS: <code>{st['disk_temp_label']}</code> · кэш: <code>{st['cache_rows']:,}</code>{err_line}\n\n"
+        f"🌐 Страница: {FQDN}/metadata"
+    )
+    run_row = (
+        [
+            Button.inline("⏸ Пауза", data=b"md:pause"),
+            Button.inline("⏹ Стоп + слив", data=b"md:stop"),
+        ]
+        if (st["running"] and not st["paused"])
+        else [
+            Button.inline("▶️ Продолжить" if st["paused"] else "▶️ Старт сборки", data=b"md:start"),
+            Button.inline("⏹ Стоп", data=b"md:stop"),
+        ]
+    )
+    buttons = [
+        run_row,
+        [
+            Button.inline("📤 Слить кусок сейчас", data=b"md:flush"),
+            Button.inline("📄 Схема SQL", data=b"md:sql"),
+        ],
+        [
+            Button.inline(("✅ " if src_mode == "tmdb_popular" else "") + "TMDB всё", data=b"md:src:tmdb_popular"),
+            Button.inline(("✅ " if src_mode == "imdb_top" else "") + "IMDb Top", data=b"md:src:imdb_top"),
+            Button.inline(("✅ " if src_mode == "site_only" else "") + "Сайт", data=b"md:src:site_only"),
+        ],
+        [
+            Button.inline(("✅ " if chunk_sz == 10000 else "") + "10k", data=b"md:chunk:10000"),
+            Button.inline(("✅ " if chunk_sz == 25000 else "") + "25k", data=b"md:chunk:25000"),
+            Button.inline(("✅ " if chunk_sz == 50000 else "") + "50k", data=b"md:chunk:50000"),
+            Button.inline(("✅ " if chunk_sz == 100000 else "") + "100k", data=b"md:chunk:100000"),
+        ],
+        [
+            Button.inline("🔄 Обновить статус", data=b"md:refresh"),
+            Button.inline("♻️ Сброс очереди", data=b"md:reset"),
+        ],
+    ]
+    return text, buttons
+
+
+async def _render_metadata_panel(event, *, edit: bool = False) -> None:
+    text, buttons = _build_metadata_panel_payload()
+    if edit:
+        try:
+            await event.edit(text, buttons=buttons, parse_mode="html", link_preview=False)
+            return
+        except MessageNotModifiedError:
+            return
+        except Exception:
+            pass
+    await event.respond(text, buttons=buttons, parse_mode="html", link_preview=False)
+
+
+@bot.on(events.CallbackQuery(pattern=r"^md:"))
+async def handle_metadata_callbacks(event):
+    if not is_owner(event):
+        await event.answer("Доступно только владельцу.", alert=True)
+        return
+    data = (event.data or b"").decode("utf-8", errors="ignore")
+    action = data[3:]
+    if action == "refresh":
+        await event.answer("Обновлено")
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action == "start":
+        ok, msg = metadata_vault.start_harvest(
+            target_chat_id=_metadata_target_chat(),
+            bot_client=bot,
+            user_client=user_client,
+            notify_cb=_notify_admin_metadata,
+        )
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action == "pause":
+        ok, msg = metadata_vault.pause_harvest()
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action == "stop":
+        ok, msg = metadata_vault.stop_harvest()
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action == "flush":
+        ok, msg = metadata_vault.request_flush_now()
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action == "reset":
+        ok, msg = metadata_vault.reset_progress()
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action.startswith("src:"):
+        ok, msg = metadata_vault.set_source_mode(action[4:])
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action.startswith("chunk:"):
+        try:
+            ok, msg = metadata_vault.set_chunk_size(int(action[6:]))
+        except Exception:
+            ok, msg = False, "Неверный размер."
+        await event.answer(msg[:180], alert=not ok)
+        await _render_metadata_panel(event, edit=True)
+        return
+    if action == "sql":
+        if not os.path.exists(_METADATA_SCHEMA_SQL_PATH):
+            await event.answer("Файл metadata_supabase.sql не найден.", alert=True)
+            return
+        await event.answer("Отправляю схему SQL...")
+        await bot.send_file(
+            event.chat_id,
+            _METADATA_SCHEMA_SQL_PATH,
+            caption="📄 <b>metadata_supabase.sql</b> — вставьте в Supabase → SQL Editor → Run",
+            parse_mode="html",
+            force_document=True,
+        )
+        return
+    await event.answer()
+
+
+@bot.on(events.NewMessage(pattern=r"^/(?:metadata|meta_vault|md)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
+async def handle_metadata_panel_command(event):
+    if not is_owner(event):
+        return
+    raw = (event.raw_text or "").strip()
+    parts = raw.split(maxsplit=2)
+    sub = parts[1].lower() if len(parts) > 1 else ""
+    if sub == "start":
+        ok, msg = metadata_vault.start_harvest(
+            target_chat_id=_metadata_target_chat(),
+            bot_client=bot,
+            user_client=user_client,
+            notify_cb=_notify_admin_metadata,
+        )
+        await event.respond(f"{'✅' if ok else '⚠️'} {html.escape(msg)}", parse_mode="html")
+        return
+    if sub == "pause":
+        ok, msg = metadata_vault.pause_harvest()
+        await event.respond(f"{'✅' if ok else '⚠️'} {html.escape(msg)}", parse_mode="html")
+        return
+    if sub == "stop":
+        ok, msg = metadata_vault.stop_harvest()
+        await event.respond(f"{'✅' if ok else '⚠️'} {html.escape(msg)}", parse_mode="html")
+        return
+    if sub == "sql" and os.path.exists(_METADATA_SCHEMA_SQL_PATH):
+        await bot.send_file(
+            event.chat_id,
+            _METADATA_SCHEMA_SQL_PATH,
+            caption="📄 <b>metadata_supabase.sql</b> — вставьте в Supabase → SQL Editor → Run",
+            parse_mode="html",
+            force_document=True,
+        )
+        return
+    await _render_metadata_panel(event, edit=False)
+
+
 @bot.on(events.NewMessage(pattern=r"^/(?:anime|aniliberty|anime_panel)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
 async def handle_anime_panel_command(event):
     if not is_owner(event):
@@ -7016,6 +7315,7 @@ async def handle_start(event):
         "• `/sync_site [dry]` — принудительно отправить весь каталог (с KP/TMDB/IMDb ID) на сайт по Webhook\n"
         "• `/intro` — загрузить, включить/выключить или удалить интро-заставку перед фильмами\n"
         "• `/anime` — панель управления AniLiberty (источник AniLiberty/Telegram, 1080p/720p, пауза/стоп/продолжить, темы)\n"
+        "• `/metadata` — сборщик и выгрузка полной базы метаданных (kino_id, TMDB/IMDb, CSV/JSONL для Supabase → Telegram)\n"
         "• `/sub`, `/pro`, `/business` — выдать, продлить или снять API-подписку (Pro / Business / Free)\n"
         "• `/health` — проверить состояние бота"
     )
@@ -16652,6 +16952,170 @@ async def handle_meta_catalog(request):
     return web.Response(status=200, content_type="application/json", charset="utf-8", headers=headers, body=payload)
 
 
+async def handle_metadata_page(request):
+    """Serve the standalone Kino+ Metadata Vault page (/metadata, /metadata/{id})."""
+    try:
+        st = os.stat(_METADATA_HTML_PATH)
+    except FileNotFoundError:
+        return web.Response(status=404, text="metadata.html not found")
+
+    if st.st_mtime != _METADATA_HTML_CACHE["mtime"] or not _METADATA_HTML_CACHE["raw"]:
+        with open(_METADATA_HTML_PATH, "rb") as f:
+            raw_bytes = f.read()
+        _METADATA_HTML_CACHE["mtime"] = st.st_mtime
+        _METADATA_HTML_CACHE["raw"] = raw_bytes
+        _METADATA_HTML_CACHE["gz"] = gzip.compress(raw_bytes, compresslevel=5)
+
+    accept_enc = (request.headers.get("Accept-Encoding") or "").lower()
+    headers = {"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"}
+    if "gzip" in accept_enc and _METADATA_HTML_CACHE["gz"]:
+        headers["Content-Encoding"] = "gzip"
+        return web.Response(status=200, content_type="text/html", charset="utf-8", headers=headers, body=_METADATA_HTML_CACHE["gz"])
+    return web.Response(status=200, content_type="text/html", charset="utf-8", headers=headers, body=_METADATA_HTML_CACHE["raw"])
+
+
+async def handle_metadata_status(request):
+    return _no_store_json(metadata_vault.get_public_status())
+
+
+async def handle_metadata_search(request):
+    q = (request.query.get("q") or "").strip()[:120]
+    mtype = (request.query.get("type") or "all").strip().lower()
+    if mtype not in ("all", "movie", "tv", "site"):
+        mtype = "all"
+    try:
+        page = max(1, min(int(request.query.get("page") or "1"), 100))
+    except Exception:
+        page = 1
+    data = await metadata_vault.search_live(q, media_type=mtype, page=page)
+    return _no_store_json(data)
+
+
+async def handle_metadata_trending(request):
+    mtype = (request.query.get("type") or "all").strip().lower()
+    if mtype not in ("all", "movie", "tv", "site"):
+        mtype = "all"
+    try:
+        page = max(1, min(int(request.query.get("page") or "1"), 100))
+    except Exception:
+        page = 1
+    data = await metadata_vault.trending_live(media_type=mtype, page=page)
+    return _no_store_json(data)
+
+
+async def handle_metadata_item(request):
+    ident = (request.match_info.get("id") or "").strip()[:80]
+    if not ident:
+        return _no_store_json({"error": "Missing id"}, status=400)
+    rec = await metadata_vault.get_full_record(ident)
+    if not rec:
+        return _no_store_json({"error": "Not found"}, status=404)
+    return _no_store_json(rec)
+
+
+async def handle_metadata_item_export(request):
+    ident = (request.match_info.get("id") or "").strip()[:80]
+    fmt = (request.query.get("format") or "json").strip().lower()
+    if not ident:
+        return _no_store_json({"error": "Missing id"}, status=400)
+    rec = await metadata_vault.get_full_record(ident)
+    if not rec:
+        return _no_store_json({"error": "Not found"}, status=404)
+    safe_name = re.sub(r"[^a-zA-Z0-9_\-]", "", str(rec.get("kino_id") or ident)) or "metadata"
+    if fmt == "csv":
+        body = metadata_build_csv_text([rec]).encode("utf-8")
+        return web.Response(
+            status=200,
+            body=body,
+            content_type="text/csv",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}.csv"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    if fmt == "jsonl":
+        body = (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        return web.Response(
+            status=200,
+            body=body,
+            content_type="application/x-ndjson",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}.jsonl"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    body = json.dumps(rec, ensure_ascii=False, indent=2).encode("utf-8")
+    return web.Response(
+        status=200,
+        body=body,
+        content_type="application/json",
+        charset="utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}.json"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+async def handle_metadata_schema_sql(request):
+    sql_text = metadata_vault.read_schema_sql()
+    if not sql_text:
+        return web.Response(status=404, text="metadata_supabase.sql not found")
+    return web.Response(
+        status=200,
+        text=sql_text,
+        content_type="text/plain",
+        charset="utf-8",
+        headers={
+            "Content-Disposition": 'inline; filename="metadata_supabase.sql"',
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+async def handle_metadata_admin_action(request):
+    auth_err = _verify_api_bearer(request)
+    if auth_err is not None:
+        return auth_err
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    action = str((body or {}).get("action") or "").strip().lower()
+    if action == "start":
+        ok, msg = metadata_vault.start_harvest(
+            target_chat_id=_metadata_target_chat(),
+            bot_client=bot,
+            user_client=user_client,
+            notify_cb=_notify_admin_metadata,
+        )
+    elif action == "pause":
+        ok, msg = metadata_vault.pause_harvest()
+    elif action == "stop":
+        ok, msg = metadata_vault.stop_harvest()
+    elif action == "flush":
+        ok, msg = metadata_vault.request_flush_now()
+    elif action == "reset":
+        ok, msg = metadata_vault.reset_progress()
+    elif action == "set_source":
+        ok, msg = metadata_vault.set_source_mode(str((body or {}).get("source_mode") or ""))
+    elif action == "set_chunk_size":
+        try:
+            chunk_val = int((body or {}).get("chunk_size") or 50000)
+        except (TypeError, ValueError):
+            return _no_store_json({"ok": False, "error": "Invalid chunk_size"}, status=400)
+        ok, msg = metadata_vault.set_chunk_size(chunk_val)
+    else:
+        return _no_store_json({"ok": False, "error": "Unknown action"}, status=400)
+    return _no_store_json({"ok": ok, "message": msg, "status": metadata_vault.get_public_status()}, status=200 if ok else 409)
+
+
 async def handle_dev_overview(request):
     user, _, _ = await _get_authenticated_user(request)
     base_url = _request_base_url(request)
@@ -17431,6 +17895,9 @@ def create_app():
     app.router.add_get("/meta", handle_meta_page)
     app.router.add_get("/meta/", handle_meta_page)
     app.router.add_get("/meta/{id}", handle_meta_page)
+    app.router.add_get("/metadata", handle_metadata_page)
+    app.router.add_get("/metadata/", handle_metadata_page)
+    app.router.add_get("/metadata/{id}", handle_metadata_page)
     app.router.add_get("/film/{id}", handle_miniapp)
     app.router.add_get("/film/{id}/meta", handle_meta_page)
     app.router.add_get(r"/film/{id}/season-{season:\d+}", handle_miniapp)
@@ -17443,6 +17910,13 @@ def create_app():
         app.router.add_get(_pwa_route, handle_pwa_public_asset)
     app.router.add_get("/api/catalog", handle_api_catalog)
     app.router.add_get("/api/meta/catalog", handle_meta_catalog)
+    app.router.add_get("/api/metadata/status", handle_metadata_status)
+    app.router.add_get("/api/metadata/search", handle_metadata_search)
+    app.router.add_get("/api/metadata/trending", handle_metadata_trending)
+    app.router.add_get("/api/metadata/item/{id}", handle_metadata_item)
+    app.router.add_get("/api/metadata/item/{id}/export", handle_metadata_item_export)
+    app.router.add_get("/api/metadata/schema.sql", handle_metadata_schema_sql)
+    app.router.add_post("/api/metadata/admin/action", handle_metadata_admin_action)
     app.router.add_get("/api/title/{id}", handle_api_title)
     app.router.add_get("/api/miniapp/catalog", handle_miniapp_catalog)
     app.router.add_get("/api/miniapp/tmdb", handle_miniapp_tmdb)
@@ -17801,6 +18275,7 @@ async def main():
         except Exception:
             pass
         await watch_party.close_all()
+        await metadata_vault.close()
         await aniliberty_mgr.close()
         await dev_api.close()
         await runner.cleanup()
