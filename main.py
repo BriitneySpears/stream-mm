@@ -90,6 +90,7 @@ from metadata_vault import (
     build_csv_text as metadata_build_csv_text,
 )
 from lite_site import (
+    PAGE_SIZE as _LITE_PAGE_SIZE,
     render_detail_page as _lite_render_detail,
     render_listing_page as _lite_render_listing,
     slugify_genre as _lite_slugify_genre,
@@ -844,6 +845,8 @@ def _invalidate_all_runtime_caches() -> None:
         _SEO_ITEMS_CACHE["items"] = []
         _SEO_HTML_CACHE.clear()
         _SITEMAP_CACHE.clear()
+        _LITE_INDEX_CACHE["key"] = None
+        _LITE_INDEX_CACHE["data"] = None
         _EXPORT_INDEX_CACHE["sig"] = None
         _EXPORT_INDEX_CACHE["by_kp"] = {}
         _EXPORT_INDEX_CACHE["by_imdb"] = {}
@@ -15141,6 +15144,9 @@ _MINIAPP_CATALOG_CACHE: dict[str, Any] = {"key": None, "raw": b"", "gz": b""}
 _SEO_ITEMS_CACHE: dict[str, Any] = {"key": None, "items": []}
 _SEO_HTML_CACHE: dict[tuple[Any, ...], tuple[bytes, bytes]] = {}
 _SITEMAP_CACHE: dict[tuple[Any, ...], bytes] = {}
+_LITE_INDEX_CACHE: dict[str, Any] = {"key": None, "data": None}
+_SITEMAP_MAX_SINGLE = 45000
+_SITEMAP_CHUNK_SIZE = 35000
 _SEO_META_MARKER_RE = re.compile(r"<!--\s*SEO_META_START\s*-->.*?<!--\s*SEO_META_END\s*-->", re.S)
 
 
@@ -15503,60 +15509,365 @@ async def handle_robots_txt(request):
     )
 
 
+def _lite_iso_to_ts(raw_iso: Any) -> int:
+    s = str(raw_iso or "").strip()
+    if not s:
+        return 0
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def _lite_norm_title(val: Any) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-zа-яё0-9]+", " ", str(val or "").strip().lower())).strip()
+
+
+def _get_lite_full_index() -> dict[str, Any]:
+    """Build lightweight deduplicated index spanning ALL own + ALL Vibix non-anime titles."""
+    key = (
+        _catalog_version,
+        _title_extras_version,
+        len(CATALOG),
+        len(DISABLED_IDS),
+        vibix_mgr.version,
+        vibix_mgr.enabled,
+    )
+    cached = _LITE_INDEX_CACHE.get("data")
+    if _LITE_INDEX_CACHE.get("key") == key and cached is not None:
+        return cached
+
+    base_items = _get_cached_site_items()
+    own_items: list[dict[str, Any]] = []
+    seen_own: set[str] = set()
+    existing_kp: set[int] = set()
+    existing_imdb: set[str] = set()
+    existing_ty: set[tuple[str, int]] = set()
+    anime_kp: set[int] = set()
+    anime_imdb: set[str] = set()
+    anime_ty: set[tuple[str, int]] = set()
+
+    # Ref tuple: (kind, ref_id, mtype_code, year, has_poster, g_slugs, ts)
+    # mtype_code: "m" (Фильм), "s" (Сериал), "a" (Аниме)
+    all_refs: list[tuple[str, int, str, int | None, int, tuple[str, ...], int]] = []
+    genre_counts: dict[str, tuple[str, int]] = {}
+    years_set: set[int] = set()
+
+    for it in base_items:
+        if str(it.get("source") or "").lower() == "ext_catalog":
+            continue
+        bid = str(it.get("bot_id") or "")
+        if not bid or bid in seen_own:
+            continue
+        seen_own.add(bid)
+        idx = len(own_items)
+        own_items.append(it)
+
+        t_str = str(it.get("type") or "").strip()
+        t_low = t_str.lower()
+        src_low = str(it.get("source") or "").strip().lower()
+        is_anime_it = (t_low == "аниме" or src_low in ("aniliberty", "telegram_anime") or bool(it.get("al_id")))
+        mcode = "a" if is_anime_it else ("s" if t_low == "сериал" else "m")
+
+        kp_val = it.get("kp_id")
+        kp_int = int(kp_val) if isinstance(kp_val, int) or (isinstance(kp_val, str) and str(kp_val).isdigit()) else None
+        im_val = str(it.get("imdb_id") or "").strip().lower()
+        yr_raw = it.get("year")
+        yr_int = int(yr_raw) if isinstance(yr_raw, int) and 1900 <= yr_raw <= 2100 else None
+        if yr_int:
+            years_set.add(yr_int)
+
+        t_keys = [nt for nt in (_lite_norm_title(it.get("title")), _lite_norm_title(it.get("original_title"))) if nt]
+        if is_anime_it:
+            if kp_int:
+                anime_kp.add(kp_int)
+            if im_val:
+                anime_imdb.add(im_val)
+            if yr_int:
+                for nt in t_keys:
+                    anime_ty.add((nt, yr_int))
+        else:
+            if kp_int:
+                existing_kp.add(kp_int)
+            if im_val:
+                existing_imdb.add(im_val)
+            if yr_int:
+                for nt in t_keys:
+                    existing_ty.add((nt, yr_int))
+
+        g_slugs_list: list[str] = []
+        for g in it.get("genres") or []:
+            gn = str(g or "").strip()
+            if not gn:
+                continue
+            gs = _lite_slugify_genre(gn)
+            if not gs:
+                continue
+            if gs not in g_slugs_list:
+                g_slugs_list.append(gs)
+            prev_name, prev_cnt = genre_counts.get(gs, (gn.capitalize(), 0))
+            genre_counts[gs] = (prev_name, prev_cnt + 1)
+
+        poster_raw = str(it.get("poster") or "").strip()
+        has_poster = 1 if poster_raw.startswith(("https://", "http://", "//")) else 0
+        ts = _lite_iso_to_ts(it.get("updated_at"))
+        all_refs.append(("own", idx, mcode, yr_int, has_poster, tuple(g_slugs_list), ts))
+
+    sitemap_ext_entries: list[tuple[str, str]] = []
+    if vibix_mgr.enabled:
+        for row_t in vibix_mgr.get_full_summary():
+            vid, mtype, kp_int, im_val, yr_int, has_poster_b, norm_titles, genres_t, slug, lastmod_iso, ts = row_t
+            if kp_int and (kp_int in existing_kp or kp_int in anime_kp):
+                continue
+            if im_val and (im_val in existing_imdb or im_val in anime_imdb):
+                continue
+            if yr_int:
+                dup = False
+                for nt in norm_titles:
+                    if (nt, yr_int) in existing_ty or (nt, yr_int) in anime_ty:
+                        dup = True
+                        break
+                if dup:
+                    continue
+            if is_purged_media(bot_id=f"vx{vid}", kp_id=kp_int, imdb_id=im_val or None):
+                continue
+            if yr_int and 1900 <= yr_int <= 2100:
+                years_set.add(yr_int)
+            g_slugs_list = []
+            for gn in genres_t:
+                gs = _lite_slugify_genre(gn)
+                if not gs:
+                    continue
+                if gs not in g_slugs_list:
+                    g_slugs_list.append(gs)
+                prev_name, prev_cnt = genre_counts.get(gs, (gn.capitalize(), 0))
+                genre_counts[gs] = (prev_name, prev_cnt + 1)
+            mcode = "s" if mtype == "serial" else "m"
+            all_refs.append(("vx", int(vid), mcode, yr_int if (yr_int and 1900 <= yr_int <= 2100) else None, 1 if has_poster_b else 0, tuple(g_slugs_list), int(ts or 0)))
+            sitemap_ext_entries.append((slug, lastmod_iso))
+
+    # Show titles with real posters first (newest first), then posterless items
+    all_refs.sort(key=lambda r: (-r[4], -r[6]))
+
+    movies_refs: list[tuple[str, int, str, int | None, int, tuple[str, ...], int]] = []
+    series_refs: list[tuple[str, int, str, int | None, int, tuple[str, ...], int]] = []
+    anime_refs: list[tuple[str, int, str, int | None, int, tuple[str, ...], int]] = []
+    by_genre: dict[str, list[tuple[str, int, str, int | None, int, tuple[str, ...], int]]] = {}
+    by_year: dict[int, list[tuple[str, int, str, int | None, int, tuple[str, ...], int]]] = {}
+
+    for ref in all_refs:
+        mc = ref[2]
+        if mc == "m":
+            movies_refs.append(ref)
+        elif mc == "s":
+            series_refs.append(ref)
+        else:
+            anime_refs.append(ref)
+        yr_r = ref[3]
+        if yr_r:
+            by_year.setdefault(yr_r, []).append(ref)
+        for gs in ref[5]:
+            by_genre.setdefault(gs, []).append(ref)
+
+    top_genres = sorted(
+        ((gs, name, cnt) for gs, (name, cnt) in genre_counts.items()),
+        key=lambda x: (-x[2], x[1]),
+    )[:24]
+    top_years = sorted(years_set, reverse=True)[:18]
+    genre_names = {gs: name for gs, (name, _) in genre_counts.items()}
+
+    data = {
+        "own_items": own_items,
+        "all_refs": all_refs,
+        "movies_refs": movies_refs,
+        "series_refs": series_refs,
+        "anime_refs": anime_refs,
+        "by_genre": by_genre,
+        "genre_names": genre_names,
+        "by_year": by_year,
+        "facets": (top_genres, top_years),
+        "sitemap_ext_entries": sitemap_ext_entries,
+    }
+    _LITE_INDEX_CACHE["key"] = key
+    _LITE_INDEX_CACHE["data"] = data
+    return data
+
+
+def _resolve_lite_refs_page(
+    refs: list[tuple[str, int, str, int | None, int, tuple[str, ...], int]],
+    own_items: list[dict[str, Any]],
+    page: int,
+    page_size: int = _LITE_PAGE_SIZE,
+) -> tuple[list[dict[str, Any]], int]:
+    total = len(refs)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    cur_page = max(1, min(int(page or 1), total_pages))
+    slice_refs = refs[(cur_page - 1) * page_size : cur_page * page_size]
+    vx_ids = [r[1] for r in slice_refs if r[0] == "vx"]
+    vx_map: dict[int, dict[str, Any]] = {}
+    if vx_ids:
+        for obj in vibix_mgr.get_items_by_ids(vx_ids):
+            bid = str(obj.get("bot_id") or "")
+            if bid.startswith("vx") and bid[2:].isdigit():
+                vx_map[int(bid[2:])] = obj
+    out: list[dict[str, Any]] = []
+    for r in slice_refs:
+        if r[0] == "own":
+            if 0 <= r[1] < len(own_items):
+                out.append(own_items[r[1]])
+        else:
+            obj = vx_map.get(r[1])
+            if obj:
+                out.append(obj)
+    return out, total
+
+
+def _build_sitemap_urls(base_url: str) -> list[str]:
+    lite_idx = _get_lite_full_index()
+    today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    seen_locs: set[str] = {base_url + "/"}
+    urls_xml: list[str] = [
+        f"<url><loc>{html.escape(base_url + '/', quote=True)}</loc><lastmod>{today_iso}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>"
+    ]
+    for sec_p in ("/movies", "/series", "/anime"):
+        loc = base_url + sec_p
+        if loc not in seen_locs:
+            seen_locs.add(loc)
+            urls_xml.append(
+                f"<url><loc>{html.escape(loc, quote=True)}</loc><lastmod>{today_iso}</lastmod><changefreq>daily</changefreq><priority>0.9</priority></url>"
+            )
+    for it in lite_idx["own_items"]:
+        slug = str(it.get("seo_slug") or it.get("bot_id") or "").strip()
+        if not slug:
+            continue
+        lastmod = str(it.get("updated_at") or "")[:10] or today_iso
+        film_loc = f"{base_url}/film/{quote(slug, safe='-_.')}"
+        if film_loc not in seen_locs:
+            seen_locs.add(film_loc)
+            urls_xml.append(
+                f"<url><loc>{html.escape(film_loc, quote=True)}</loc><lastmod>{html.escape(lastmod, quote=True)}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>"
+            )
+        seasons = it.get("seasons") or []
+        total_eps = sum(len(s.get("episodes") or []) for s in seasons)
+        is_series = len(seasons) > 1 or total_eps > 1 or str(it.get("type") or "") in ("Сериал", "Аниме")
+        if is_series:
+            for s_obj in seasons:
+                sn = int(s_obj.get("season") or 1)
+                s_loc = f"{film_loc}/season-{sn}"
+                if s_loc not in seen_locs:
+                    seen_locs.add(s_loc)
+                    urls_xml.append(
+                        f"<url><loc>{html.escape(s_loc, quote=True)}</loc><lastmod>{html.escape(lastmod, quote=True)}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>"
+                    )
+    for slug, lastmod_iso in lite_idx["sitemap_ext_entries"]:
+        if not slug:
+            continue
+        lm = lastmod_iso or today_iso
+        film_loc = f"{base_url}/film/{quote(slug, safe='-_.')}"
+        if film_loc not in seen_locs:
+            seen_locs.add(film_loc)
+            urls_xml.append(
+                f"<url><loc>{html.escape(film_loc, quote=True)}</loc><lastmod>{html.escape(lm, quote=True)}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>"
+            )
+    return urls_xml
+
+
+def _sitemap_xml_response(request, xml_bytes: bytes) -> web.Response:
+    accept_enc = (request.headers.get("Accept-Encoding") or "").lower()
+    headers = {
+        "Cache-Control": "public, max-age=1800, no-transform",
+        "X-Content-Type-Options": "nosniff",
+        "Vary": "Accept-Encoding",
+    }
+    if "gzip" in accept_enc:
+        body = gzip.compress(xml_bytes, compresslevel=5)
+        headers["Content-Encoding"] = "gzip"
+    else:
+        body = xml_bytes
+    return web.Response(status=200, body=body, content_type="application/xml", charset="utf-8", headers=headers)
+
+
 async def handle_sitemap_xml(request):
     base_url = _request_base_url(request)
-    cache_key = (_catalog_version, _title_extras_version, len(CATALOG), len(DISABLED_IDS), base_url)
+    cache_key = (
+        "root",
+        _catalog_version,
+        _title_extras_version,
+        len(CATALOG),
+        len(DISABLED_IDS),
+        vibix_mgr.version,
+        vibix_mgr.enabled,
+        base_url,
+    )
     cached_xml = _SITEMAP_CACHE.get(cache_key)
     if cached_xml is None:
-        items = _get_cached_site_items()
-        today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        seen_locs: set[str] = {base_url + "/"}
-        urls_xml: list[str] = [
-            f"<url><loc>{html.escape(base_url + '/', quote=True)}</loc><lastmod>{today_iso}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>"
-        ]
-        for it in items:
-            slug = str(it.get("seo_slug") or it.get("bot_id") or "").strip()
-            if not slug:
-                continue
-            lastmod = str(it.get("updated_at") or "")[:10] or today_iso
-            film_loc = f"{base_url}/film/{quote(slug, safe='-_.')}"
-            if film_loc not in seen_locs:
-                seen_locs.add(film_loc)
-                urls_xml.append(
-                    f"<url><loc>{html.escape(film_loc, quote=True)}</loc><lastmod>{html.escape(lastmod, quote=True)}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>"
-                )
-            seasons = it.get("seasons") or []
-            total_eps = sum(len(s.get("episodes") or []) for s in seasons)
-            is_series = len(seasons) > 1 or total_eps > 1 or str(it.get("type") or "") in ("Сериал", "Аниме")
-            if is_series:
-                for s_obj in seasons:
-                    sn = int(s_obj.get("season") or 1)
-                    s_loc = f"{film_loc}/season-{sn}"
-                    if s_loc not in seen_locs:
-                        seen_locs.add(s_loc)
-                        urls_xml.append(
-                            f"<url><loc>{html.escape(s_loc, quote=True)}</loc><lastmod>{html.escape(lastmod, quote=True)}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>"
-                        )
-        xml_doc = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-            + "\n".join(urls_xml)
-            + "\n</urlset>\n"
-        ).encode("utf-8")
-        if len(_SITEMAP_CACHE) > 8:
+        urls_xml = _build_sitemap_urls(base_url)
+        if len(urls_xml) <= _SITEMAP_MAX_SINGLE:
+            xml_doc = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + "\n".join(urls_xml)
+                + "\n</urlset>\n"
+            ).encode("utf-8")
+        else:
+            today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            parts_cnt = (len(urls_xml) + _SITEMAP_CHUNK_SIZE - 1) // _SITEMAP_CHUNK_SIZE
+            entries = [
+                f"<sitemap><loc>{html.escape(f'{base_url}/sitemap-{i}.xml', quote=True)}</loc><lastmod>{today_iso}</lastmod></sitemap>"
+                for i in range(1, parts_cnt + 1)
+            ]
+            xml_doc = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + "\n".join(entries)
+                + "\n</sitemapindex>\n"
+            ).encode("utf-8")
+        if len(_SITEMAP_CACHE) > 16:
             _SITEMAP_CACHE.clear()
         _SITEMAP_CACHE[cache_key] = xml_doc
         cached_xml = xml_doc
-    return web.Response(
-        status=200,
-        body=cached_xml,
-        content_type="application/xml",
-        charset="utf-8",
-        headers={
-            "Cache-Control": "public, max-age=1800, no-transform",
-            "X-Content-Type-Options": "nosniff",
-        },
+    return _sitemap_xml_response(request, cached_xml)
+
+
+async def handle_sitemap_part_xml(request):
+    raw_part = (request.match_info.get("part") or "").strip()
+    if not raw_part.isdigit():
+        return web.Response(status=404, text="Not found")
+    part_num = int(raw_part)
+    if part_num < 1 or part_num > 50:
+        return web.Response(status=404, text="Not found")
+    base_url = _request_base_url(request)
+    cache_key = (
+        f"part-{part_num}",
+        _catalog_version,
+        _title_extras_version,
+        len(CATALOG),
+        len(DISABLED_IDS),
+        vibix_mgr.version,
+        vibix_mgr.enabled,
+        base_url,
     )
+    cached_xml = _SITEMAP_CACHE.get(cache_key)
+    if cached_xml is None:
+        urls_xml = _build_sitemap_urls(base_url)
+        start = (part_num - 1) * _SITEMAP_CHUNK_SIZE
+        chunk = urls_xml[start : start + _SITEMAP_CHUNK_SIZE]
+        if not chunk:
+            return web.Response(status=404, text="Not found")
+        xml_doc = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "\n".join(chunk)
+            + "\n</urlset>\n"
+        ).encode("utf-8")
+        if len(_SITEMAP_CACHE) > 16:
+            _SITEMAP_CACHE.clear()
+        _SITEMAP_CACHE[cache_key] = xml_doc
+        cached_xml = xml_doc
+    return _sitemap_xml_response(request, cached_xml)
 
 
 async def handle_miniapp(request):
@@ -15680,7 +15991,9 @@ async def handle_lite_listing(
     year_val: int | None = None,
 ):
     base_url = _request_base_url(request)
-    all_items = _get_cached_site_items()
+    lite_idx = _get_lite_full_index()
+    own_items = lite_idx["own_items"]
+    facets = lite_idx["facets"]
     page = _lite_parse_page(request)
     path = request.path or "/"
     query = ""
@@ -15688,43 +16001,39 @@ async def handle_lite_listing(
     active_nav = section
     active_genre = ""
     active_year = None
+    page_items: list[dict[str, Any]] | None = None
+    total_count: int | None = None
+    filtered: list[dict[str, Any]] = []
 
     if section == "movies":
-        filtered = [it for it in all_items if str(it.get("type") or "") == "Фильм"]
+        page_items, total_count = _resolve_lite_refs_page(lite_idx["movies_refs"], own_items, page)
         heading = "Фильмы онлайн"
         page_title = "Фильмы смотреть онлайн — Kino+"
         desc = "Каталог фильмов онлайн в хорошем качестве: новинки, классика, поиск по жанру и году."
     elif section == "series":
-        filtered = [it for it in all_items if str(it.get("type") or "") == "Сериал"]
+        page_items, total_count = _resolve_lite_refs_page(lite_idx["series_refs"], own_items, page)
         heading = "Сериалы онлайн"
         page_title = "Сериалы смотреть онлайн — Kino+"
         desc = "Каталог сериалов онлайн с переключением сезонов, серий и озвучек."
     elif section == "anime":
-        filtered = [it for it in all_items if str(it.get("type") or "") == "Аниме"]
+        page_items, total_count = _resolve_lite_refs_page(lite_idx["anime_refs"], own_items, page)
         heading = "Аниме онлайн"
         page_title = "Аниме смотреть онлайн — Kino+"
         desc = "Аниме сериалы и полнометражные фильмы онлайн в хорошем качестве."
     elif section == "genre" and genre_slug:
         active_nav = ""
         active_genre = genre_slug
-        genre_label = ""
-        filtered = []
-        for it in all_items:
-            for g in it.get("genres") or []:
-                if _lite_slugify_genre(str(g)) == genre_slug:
-                    if not genre_label:
-                        genre_label = str(g).strip().capitalize()
-                    filtered.append(it)
-                    break
-        if not genre_label:
-            genre_label = genre_slug
+        genre_label = lite_idx["genre_names"].get(genre_slug) or genre_slug
+        g_refs = lite_idx["by_genre"].get(genre_slug) or []
+        page_items, total_count = _resolve_lite_refs_page(g_refs, own_items, page)
         heading = f"{genre_label} — смотреть онлайн"
         page_title = f"{genre_label}: фильмы и сериалы онлайн — Kino+"
         desc = f"Подборка тайтлов в жанре «{genre_label}» онлайн в хорошем качестве."
     elif section == "year" and year_val is not None:
         active_nav = ""
         active_year = int(year_val)
-        filtered = [it for it in all_items if it.get("year") == active_year]
+        y_refs = lite_idx["by_year"].get(active_year) or []
+        page_items, total_count = _resolve_lite_refs_page(y_refs, own_items, page)
         heading = f"Фильмы и сериалы {active_year} года"
         page_title = f"Фильмы и сериалы {active_year} смотреть онлайн — Kino+"
         desc = f"Новинки и лучшие фильмы, сериалы и аниме {active_year} года онлайн."
@@ -15733,12 +16042,13 @@ async def handle_lite_listing(
         noindex = True
         query = (request.query.get("q") or "").strip()[:120]
         q_low = query.lower()
-        filtered = []
         if query:
             seen_ids: set[str] = set()
+            seen_kp: set[int] = set()
+            seen_imdb: set[str] = set()
             kp_q = parse_kp_id(query)
             im_q = parse_imdb_id(query)
-            for it in all_items:
+            for it in own_items:
                 t1 = str(it.get("title") or "").lower()
                 t2 = str(it.get("original_title") or "").lower()
                 yr = str(it.get("year") or "")
@@ -15755,12 +16065,25 @@ async def handle_lite_listing(
                     bid = str(it.get("bot_id") or "")
                     if bid:
                         seen_ids.add(bid)
+                    if kp_it:
+                        try:
+                            seen_kp.add(int(kp_it))
+                        except Exception:
+                            pass
+                    if im_it:
+                        seen_imdb.add(im_it)
                     filtered.append(it)
             if vibix_mgr.enabled and len(query) >= 2:
                 try:
-                    ext_hits = vibix_mgr.search_local(query, limit=60)
+                    ext_hits = vibix_mgr.search_local(query, limit=100)
                     for hit in ext_hits:
-                        if is_purged_media(bot_id=hit.get("bot_id"), kp_id=hit.get("kp_id"), imdb_id=hit.get("imdb_id")):
+                        h_kp = hit.get("kp_id")
+                        h_im = str(hit.get("imdb_id") or "").lower()
+                        if h_kp and int(h_kp) in seen_kp:
+                            continue
+                        if h_im and h_im in seen_imdb:
+                            continue
+                        if is_purged_media(bot_id=hit.get("bot_id"), kp_id=h_kp, imdb_id=hit.get("imdb_id")):
                             continue
                         bid = str(hit.get("bot_id") or "")
                         if bid and bid not in seen_ids:
@@ -15768,11 +16091,12 @@ async def handle_lite_listing(
                             filtered.append(hit)
                 except Exception:
                     pass
+            filtered.sort(key=lambda x: (0 if str(x.get("poster") or "").startswith(("https://", "http://", "//")) else 1))
         heading = f"Поиск: «{query}»" if query else "Поиск по каталогу"
         page_title = f"Поиск: {query} — Kino+" if query else "Поиск — Kino+"
         desc = "Быстрый поиск по фильмам, сериалам, аниме, Кинопоиск ID и IMDb."
     else:
-        filtered = all_items
+        page_items, total_count = _resolve_lite_refs_page(lite_idx["all_refs"], own_items, page)
         heading = "Kino+ — фильмы, сериалы и аниме онлайн"
         page_title = "Kino+ — фильмы, сериалы и аниме смотреть онлайн"
         desc = "Лёгкий и быстрый каталог фильмов, сериалов и аниме без лишнего. Просто найдите и смотрите."
@@ -15780,7 +16104,7 @@ async def handle_lite_listing(
     html_doc = _lite_render_listing(
         base_url=base_url,
         path=path,
-        all_items=all_items,
+        all_items=[],
         filtered_items=filtered,
         heading=heading,
         page_title=page_title,
@@ -15791,6 +16115,9 @@ async def handle_lite_listing(
         query=query,
         page=page,
         noindex=noindex,
+        page_items=page_items,
+        total_count=total_count,
+        facets=facets,
     )
     cc = "no-store" if noindex else "public, max-age=120"
     return _lite_html_response(request, html_doc, cache_control=cc)
@@ -18364,6 +18691,7 @@ def create_app():
     app.router.add_get("/health", handle_health)
     app.router.add_get("/robots.txt", handle_robots_txt)
     app.router.add_get("/sitemap.xml", handle_sitemap_xml)
+    app.router.add_get(r"/sitemap-{part:\d+}.xml", handle_sitemap_part_xml)
     app.router.add_get("/movies", handle_lite_movies)
     app.router.add_get("/series", handle_lite_series)
     app.router.add_get("/anime", handle_lite_anime)

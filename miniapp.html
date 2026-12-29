@@ -11764,7 +11764,7 @@
           ? String(opts.audioStreamId)
           : ((prog && prog.audioStreamId) ? String(prog.audioStreamId) : "");
         state.pendingLangSeekTime = 0;
-        state.activePlayerSource = isExtOnlyItem(item) ? "p2" : "p1";
+        state.activePlayerSource = (isExtOnlyItem(item) || hasAltPlayer(item)) ? "p2" : "p1";
         const initSeasonObj = seasons[sIdx] || null;
         const initEpObj = eps[eIdx] || null;
         state.extSeasonNum = Number(initSeasonObj && initSeasonObj.season) || (sIdx + 1) || 1;

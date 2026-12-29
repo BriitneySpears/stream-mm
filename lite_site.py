@@ -145,8 +145,8 @@ a:hover{color:#ee5087}
 .wrap{max-width:1040px;margin:0 auto;background:#111115;border-left:1px solid #24242c;border-right:1px solid #24242c;min-height:100vh}
 .hdr{padding:12px 16px;border-bottom:1px solid #2a2a33;background:#16161b}
 .hdr-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.logo{display:inline-flex;align-items:center;text-decoration:none;flex:none}
-.logo img{height:28px;width:auto;max-width:150px;object-fit:contain;display:block}
+.logo{display:inline-flex;align-items:center;text-decoration:none;flex:none;height:44px;overflow:visible}
+.logo img{height:58px;width:auto;max-width:230px;margin:-7px 0;transform:scale(1.24);transform-origin:left center;object-fit:contain;object-position:left center;display:block}
 .logo-fallback{font:700 21px/1 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:-0.02em}
 .logo-fallback span{color:#ee5087}
 .nav{display:flex;align-items:center;gap:13px;flex-wrap:wrap;font-size:13px}
@@ -164,7 +164,7 @@ a:hover{color:#ee5087}
 .main{padding:14px 16px 26px}
 h1{margin:0 0 8px;font-size:20px;line-height:1.25;color:#fff}
 .detail-h1-logo{margin:0 0 8px;line-height:1}
-.detail-logo{display:block;max-height:76px;max-width:min(340px,100%);width:auto;height:auto;object-fit:contain;object-position:left center}
+.detail-logo{display:block;max-height:96px;max-width:min(380px,100%);width:auto;height:auto;object-fit:contain;object-position:left center}
 h2{margin:20px 0 10px;font-size:15px;line-height:1.3;padding-bottom:5px;border-bottom:1px solid #282832;color:#fff}
 .sub{margin:0 0 12px;color:#9b9ba8;font-size:13px}
 .crumbs{font-size:12px;color:#8e8e9b;margin:0 0 12px}
@@ -220,7 +220,8 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #2c2c37;color:#e8e8ee}
 .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
 .detail-head{flex-direction:column}
 .detail-poster{width:150px;flex:none}
-.detail-logo{max-height:58px}
+.logo img{height:50px;max-width:190px;margin:-5px 0;transform:scale(1.18)}
+.detail-logo{max-height:72px}
 .hdr{padding:10px 12px}.main{padding:12px}.ftr{padding:10px 12px}
 }
 """
@@ -390,14 +391,23 @@ def render_listing_page(
     query: str = "",
     page: int = 1,
     noindex: bool = False,
+    page_items: list[dict[str, Any]] | None = None,
+    total_count: int | None = None,
+    facets: tuple[list[tuple[str, str, int]], list[int]] | None = None,
 ) -> str:
-    deduped = _dedupe_items(filtered_items)
-    total = len(deduped)
-    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = max(1, min(int(page or 1), total_pages))
-    slice_items = deduped[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+    if page_items is not None and total_count is not None:
+        total = max(0, int(total_count))
+        total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = max(1, min(int(page or 1), total_pages))
+        slice_items = page_items
+    else:
+        deduped = _dedupe_items(filtered_items)
+        total = len(deduped)
+        total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = max(1, min(int(page or 1), total_pages))
+        slice_items = deduped[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
 
-    top_genres, top_years = _collect_facets(_dedupe_items(all_items))
+    top_genres, top_years = facets if facets is not None else _collect_facets(_dedupe_items(all_items))
     genre_links = " ".join(
         (
             f'<a href="/genre/{_esc(gs)}" class="active">{_esc(gn)}</a>'
@@ -527,7 +537,7 @@ def render_detail_page(
     is_ext_only = _is_ext_only(item)
     has_alt = _has_alt_player(item)
     p1_url = "" if is_ext_only else _safe_url((active_ep_obj or {}).get("url"), allow_relative=True)
-    initial_mode = "p2" if (is_ext_only or (not p1_url and has_alt)) else "p1"
+    initial_mode = "p2" if (is_ext_only or has_alt) else "p1"
 
     sec_path = "/series" if t_lbl == "Сериал" else ("/anime" if t_lbl == "Аниме" else "/movies")
     sec_name = "Сериалы" if t_lbl == "Сериал" else ("Аниме" if t_lbl == "Аниме" else "Фильмы")

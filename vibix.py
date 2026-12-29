@@ -493,6 +493,7 @@ class VibixManager:
         self._idx_by_imdb: dict[str, dict[str, Any]] = {}
         self._idx_by_title_year: dict[tuple[str, int], dict[str, Any]] = {}
         self._idx_recent_rows: list[dict[str, Any]] = []
+        self._idx_full_summary: list[tuple[Any, ...]] = []
 
         self.progress: dict[str, Any] = {
             "running": False,
@@ -1003,7 +1004,9 @@ class VibixManager:
         by_kp: dict[int, dict[str, Any]] = {}
         by_imdb: dict[str, dict[str, Any]] = {}
         by_ty: dict[tuple[str, int], dict[str, Any]] = {}
-        recent_rows: list[dict[str, Any]] = []
+        recent_with_poster: list[dict[str, Any]] = []
+        recent_no_poster: list[dict[str, Any]] = []
+        full_summary: list[tuple[Any, ...]] = []
 
         try:
             with self._connect() as conn:
@@ -1020,27 +1023,73 @@ class VibixManager:
                 )
                 for row in cur:
                     d = dict(row)
-                    kp_id = d.get("kp_id")
-                    if kp_id and kp_id not in by_kp:
-                        by_kp[int(kp_id)] = d
+                    vid = int(d["vibix_id"])
+                    mtype = _normalize_media_type(d.get("media_type"))
+                    kp_id_raw = _parse_int(d.get("kp_id"))
+                    if kp_id_raw and kp_id_raw not in by_kp:
+                        by_kp[kp_id_raw] = d
                     imdb_id = _normalize_imdb(d.get("imdb_id"))
                     if imdb_id and imdb_id not in by_imdb:
                         by_imdb[imdb_id] = d
-                    yr = d.get("year")
-                    if yr:
-                        for tk in (d.get("title"), d.get("title_rus"), d.get("title_eng")):
-                            nt = _normalize_title(tk)
-                            if nt and (nt, int(yr)) not in by_ty:
-                                by_ty[(nt, int(yr))] = d
-                    if len(recent_rows) < self.max_site_items:
-                        recent_rows.append(d)
+                    yr = _parse_year(d.get("year"))
+                    norm_titles_list: list[str] = []
+                    for tk in (d.get("title"), d.get("title_rus"), d.get("title_eng")):
+                        nt = _normalize_title(tk)
+                        if nt:
+                            if nt not in norm_titles_list:
+                                norm_titles_list.append(nt)
+                            if yr and (nt, yr) not in by_ty:
+                                by_ty[(nt, yr)] = d
+                    has_poster = bool(_sanitize_https_url(d.get("poster_url")))
+                    if has_poster:
+                        if len(recent_with_poster) < self.max_site_items:
+                            recent_with_poster.append(d)
+                    elif len(recent_with_poster) + len(recent_no_poster) < self.max_site_items:
+                        recent_no_poster.append(d)
+
+                    genres_tuple: tuple[str, ...] = ()
+                    gj = d.get("genres_json")
+                    if gj:
+                        try:
+                            parsed_g = json.loads(gj)
+                            if isinstance(parsed_g, list):
+                                genres_tuple = tuple(str(x).strip() for x in parsed_g if str(x).strip())
+                        except Exception:
+                            pass
+
+                    title_disp = str(d.get("title_rus") or d.get("title") or f"Видео #{vid}").strip()
+                    slug = _safe_slug(title_disp, vid)
+                    ts = int(d.get("updated_ts") or 0)
+                    uploaded_at = str(d.get("uploaded_at") or "").strip()
+                    if len(uploaded_at) >= 10 and uploaded_at[4:5] == "-":
+                        lastmod_iso = uploaded_at[:10]
+                    elif ts > 0:
+                        lastmod_iso = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                    else:
+                        lastmod_iso = ""
+
+                    full_summary.append((
+                        vid,
+                        mtype,
+                        kp_id_raw,
+                        imdb_id,
+                        yr,
+                        has_poster,
+                        tuple(norm_titles_list),
+                        genres_tuple,
+                        slug,
+                        lastmod_iso,
+                        ts,
+                    ))
         except Exception as exc:
             logger.warning("Vibix index build error: %s", exc)
 
+        recent_rows = (recent_with_poster + recent_no_poster)[: self.max_site_items]
         self._idx_by_kp = by_kp
         self._idx_by_imdb = by_imdb
         self._idx_by_title_year = by_ty
         self._idx_recent_rows = recent_rows
+        self._idx_full_summary = full_summary
         self._index_version = self._version
 
     # ------------------------------------------------------------------
@@ -1375,6 +1424,38 @@ class VibixManager:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM vibix_videos WHERE vibix_id = ?", (int(vibix_id),)).fetchone()
             return dict(row) if row else None
+
+    def get_full_summary(self) -> list[tuple[Any, ...]]:
+        """Return compact tuples for ALL non-anime catalog rows (not capped by max_site_items)."""
+        if not self._enabled:
+            return []
+        self._ensure_index()
+        return self._idx_full_summary
+
+    def get_items_by_ids(self, vibix_ids: list[int]) -> list[dict[str, Any]]:
+        """Batch fetch full site item dicts for specific vibix_ids preserving requested order."""
+        if not self._enabled or not vibix_ids:
+            return []
+        clean_ids: list[int] = []
+        seen: set[int] = set()
+        for raw in vibix_ids:
+            try:
+                vid = int(raw)
+            except Exception:
+                continue
+            if vid > 0 and vid not in seen:
+                seen.add(vid)
+                clean_ids.append(vid)
+        if not clean_ids:
+            return []
+        placeholders = ",".join("?" for _ in clean_ids)
+        sql = f"SELECT * FROM vibix_videos WHERE is_anime = 0 AND vibix_id IN ({placeholders})"
+        by_id: dict[int, dict[str, Any]] = {}
+        with self._connect() as conn:
+            for r in conn.execute(sql, clean_ids).fetchall():
+                d = dict(r)
+                by_id[int(d["vibix_id"])] = self._row_to_site_item(d)
+        return [by_id[vid] for vid in clean_ids if vid in by_id]
 
     def get_item_payload(self, vibix_id: int) -> dict[str, Any] | None:
         if not self._enabled:
@@ -1734,7 +1815,7 @@ class VibixManager:
             f"• Синхронизация: <b>{sync_lbl}</b>\n"
             f"• Фильмов: <code>{st['movies']:,}</code> · Сериалов: <code>{st['serials']:,}</code> (всего: <code>{st['total']:,}</code>)\n"
             f"• Скрыто аниме: <code>{st['anime_filtered']:,}</code> (категории: <code>{cats_lbl}</code>)\n"
-            f"• Лимит в ленте: <code>{st['max_site_items']:,}</code> (остальное доступно через поиск)\n"
+            f"• На основном сайте: <b>все <code>{st['total']:,}</code></b> (архив /old: <code>{st['max_site_items']:,}</code>)\n"
             f"• База на диске: <code>{st['db_size_mb']} MB</code>\n"
             f"• Посл. обновление: <code>{last_sync}</code>{err_line}"
         )
