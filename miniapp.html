@@ -3206,54 +3206,62 @@
       background: #000000;
     }
 
-    .player-source-bar {
-      display: flex;
+    .player-source-row {
+      display: none;
       align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin: 0 0 12px;
-      padding: 6px 10px;
-      border-radius: 999px;
-      background: var(--tg-theme-secondary-bg-color);
-      border: 1px solid var(--hairline);
+      justify-content: flex-start;
+      margin: 0 0 10px;
     }
 
-    .player-source-label {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--tg-theme-hint-color);
-      padding-left: 6px;
-      letter-spacing: 0.01em;
+    .player-source-row.visible {
+      display: flex;
+    }
+
+    .player-source-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      width: fit-content;
+      max-width: 100%;
+      padding: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--hairline);
     }
 
     .player-source-btns {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 2px;
     }
 
     .player-source-btn {
-      min-height: 34px;
-      padding: 0 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 28px;
+      min-height: 28px;
+      padding: 0 12px;
       border-radius: 999px;
-      border: 1px solid transparent;
+      border: 0;
       background: transparent;
-      color: var(--tg-theme-text-color);
-      font-size: 12.5px;
-      font-weight: 700;
+      color: var(--tg-theme-hint-color);
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
       cursor: pointer;
-      transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+      transition: background 160ms ease, color 160ms ease;
     }
 
     .player-source-btn:hover {
+      color: var(--tg-theme-text-color);
       background: rgba(255, 255, 255, 0.06);
     }
 
     .player-source-btn.active {
       background: #ee5087;
       color: #ffffff;
-      border-color: rgba(255, 255, 255, 0.14);
     }
 
     .player-stage.pseudo-fullscreen video,
@@ -8064,10 +8072,11 @@
           <div class="player-overlay" id="playerOverlay" data-lg-ignore></div>
         </div>
 
-        <!-- Neutral Player Switcher (shown only when both players exist for a title) -->
-        <div class="player-source-bar" id="playerSourceBar" style="display:none;">
-          <span class="player-source-label">Плеер</span>
-          <div class="player-source-btns" id="playerSourceBtns"></div>
+        <!-- Compact Player Switcher (player mode only, when both players exist) -->
+        <div class="player-source-row" id="playerSourceRow">
+          <div class="player-source-bar" id="playerSourceBar">
+            <div class="player-source-btns" id="playerSourceBtns"></div>
+          </div>
         </div>
 
         <!-- Audio Language Switcher (player mode, directly under player) -->
@@ -11145,13 +11154,27 @@
         if (!wrap || !hasAltPlayer(item)) return;
         const ap = item.alt_player;
         const pubId = String(ap.publisher_id || "").replace(/\D/g, "");
-        const dataId = String(ap.data_id || "").replace(/[^a-zA-Z0-9_-]/g, "");
-        const dataType = ["movie", "series", "kp", "imdb"].includes(String(ap.data_type || "").toLowerCase())
-          ? String(ap.data_type).toLowerCase()
-          : (item.type === "Сериал" ? "series" : "movie");
+        const kpId = String(ap.kp_id || item.kp_id || "").replace(/\D/g, "");
+        const imdbId = /^tt\d{5,12}$/i.test(String(ap.imdb_id || item.imdb_id || "").trim())
+          ? String(ap.imdb_id || item.imdb_id).trim().toLowerCase()
+          : "";
+        let dataType = "";
+        let dataId = "";
+        if (kpId) {
+          dataType = "kp";
+          dataId = kpId;
+        } else if (imdbId) {
+          dataType = "imdb";
+          dataId = imdbId;
+        } else {
+          dataType = ["movie", "series", "kp", "imdb"].includes(String(ap.data_type || "").toLowerCase())
+            ? String(ap.data_type).toLowerCase()
+            : (item.type === "Сериал" ? "series" : "movie");
+          dataId = String(ap.data_id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        }
         const safeIframeUrl = sanitizeHttpsUrl(ap.iframe_url);
         const safePoster = sanitizeHttpsUrl(item.backdrop || item.poster);
-        const mountKey = [pubId, dataType, dataId, safeIframeUrl].join("|");
+        const mountKey = [safeIframeUrl, pubId, dataType, dataId].join("|");
         if (_extMountedKey === mountKey && wrap.classList.contains("active") && wrap.childNodes.length > 0) {
           return;
         }
@@ -11160,9 +11183,8 @@
         _extMountedKey = mountKey;
         wrap.classList.add("active");
 
-        const renderIframeFallback = function () {
+        const renderDirectIframe = function () {
           if (!safeIframeUrl || !wrap.classList.contains("active") || _extMountedKey !== mountKey) return;
-          if (wrap.querySelector("iframe")) return;
           wrap.innerHTML = "";
           const ifr = document.createElement("iframe");
           ifr.src = safeIframeUrl;
@@ -11176,6 +11198,13 @@
           wrap.appendChild(ifr);
         };
 
+        // Always prefer the canonical HTTPS iframe_url returned directly by the server API
+        if (safeIframeUrl) {
+          renderDirectIframe();
+          return;
+        }
+
+        // Fallback via SDK using kp/imdb IDs only when iframe_url is absent
         if (pubId && dataId) {
           const ins = document.createElement("ins");
           ins.setAttribute("data-publisher-id", pubId);
@@ -11200,27 +11229,18 @@
               }
             } catch (e) {}
           });
-
-          if (safeIframeUrl) {
-            _extFallbackTimer = setTimeout(function () {
-              if (!wrap.querySelector("iframe")) {
-                renderIframeFallback();
-              }
-            }, 2200);
-          }
-        } else if (safeIframeUrl) {
-          renderIframeFallback();
         }
       }
 
       function renderPlayerSourceBar(item) {
-        const bar = document.getElementById("playerSourceBar");
+        const row = document.getElementById("playerSourceRow");
         const btns = document.getElementById("playerSourceBtns");
-        if (!bar || !btns) return;
-        const showSwitcher = Boolean(item && !isExtOnlyItem(item) && hasAltPlayer(item));
+        if (!row || !btns) return;
+        const isPlayerMode = state.detailStageMode === "player";
+        const showSwitcher = Boolean(isPlayerMode && item && !isExtOnlyItem(item) && hasAltPlayer(item));
         if (!showSwitcher) {
           btns.innerHTML = "";
-          bar.style.display = "none";
+          row.classList.remove("visible");
           return;
         }
         const activeSrc = getEffectivePlayerSource(item);
@@ -11251,15 +11271,12 @@
             } else {
               clearExtPlayer();
             }
-            if (state.detailStageMode !== "player") {
-              state.detailStageMode = "player";
-            }
             renderDetail(true);
             window.scrollTo({ top: 0, behavior: "instant" });
           });
           btns.appendChild(btn);
         });
-        bar.style.display = "flex";
+        row.classList.add("visible");
       }
 
       async function fetchOnDemandAltPlayer(item) {

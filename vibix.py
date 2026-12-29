@@ -535,7 +535,7 @@ class VibixManager:
         title = title_rus or str(raw.get("name") or "").strip() or title_eng or f"Видео #{vid}"
         year = _parse_year(raw.get("year"))
         quality = str(raw.get("quality") or "").strip()[:32] or None
-        iframe_url = _sanitize_https_url(raw.get("iframe_url")) or None
+        iframe_url = _sanitize_https_url(raw.get("iframe_url") or raw.get("iframe")) or None
         poster_url = _sanitize_https_url(raw.get("poster_url")) or None
         backdrop_url = _sanitize_https_url(raw.get("backdrop_url")) or None
         desc_raw = raw.get("description") or raw.get("description_short") or ""
@@ -816,16 +816,27 @@ class VibixManager:
     def _build_alt_player(self, row: dict[str, Any]) -> dict[str, Any]:
         vid = int(row["vibix_id"])
         mtype = _normalize_media_type(row.get("media_type"))
-        data_type = "series" if mtype == "serial" else "movie"
+        kp_val = _parse_int(row.get("kp_id"))
+        im_val = _normalize_imdb(row.get("imdb_id"))
+        if kp_val:
+            data_type = "kp"
+            data_id = str(kp_val)
+        elif im_val:
+            data_type = "imdb"
+            data_id = im_val
+        else:
+            data_type = "series" if mtype == "serial" else "movie"
+            data_id = str(vid)
         return {
             "provider": "p2",
             "publisher_id": self.publisher_id,
             "data_type": data_type,
-            "data_id": str(vid),
+            "data_id": data_id,
+            "vibix_id": str(vid),
             "iframe_url": _sanitize_https_url(row.get("iframe_url")),
             "quality": str(row.get("quality") or "").strip(),
-            "kp_id": _parse_int(row.get("kp_id")),
-            "imdb_id": _normalize_imdb(row.get("imdb_id")) or None,
+            "kp_id": kp_val,
+            "imdb_id": im_val or None,
         }
 
     def _row_to_site_item(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -1201,11 +1212,11 @@ class VibixManager:
             return None
 
         local_row = self.lookup_local_by_ids(kp_id=kp_val, imdb_id=im_val)
-        if local_row:
+        if local_row and _sanitize_https_url(local_row.get("iframe_url")):
             return self._build_alt_player(local_row)
 
         if not allow_live or not self._api_key:
-            return None
+            return self._build_alt_player(local_row) if local_row else None
 
         cache_key = f"kp:{kp_val}" if kp_val else f"im:{im_val}"
         now = time.monotonic()
