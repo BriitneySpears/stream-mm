@@ -11231,33 +11231,71 @@
         }
       }
 
-      function mountExtPlayer(item) {
+      function hasReadyAltEmbed(item) {
+        if (!item || !item.alt_player || typeof item.alt_player !== "object") return false;
+        const ap = item.alt_player;
+        return Boolean(sanitizeHttpsUrl(ap.iframe_url) || (ap.embed_type && ap.embed_id));
+      }
+
+      function mountExtPlayer(item, _afterResolve) {
         const wrap = document.getElementById("extPlayerWrap");
         if (!wrap || !hasAltPlayer(item)) return;
         const ap = item.alt_player;
+        const safeIframeUrl = sanitizeHttpsUrl(ap.iframe_url);
         const pubId = String(ap.publisher_id || "").replace(/\D/g, "");
+        const exactEmbedType = ["movie", "serial", "series", "kp", "imdb"].includes(String(ap.embed_type || "").toLowerCase())
+          ? String(ap.embed_type).toLowerCase()
+          : "";
+        const exactEmbedId = String(ap.embed_id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+
+        // If DB row lacked both iframe_url and exact embed_code fields, resolve live ONCE first!
+        if (!safeIframeUrl && !(exactEmbedType && exactEmbedId) && !_afterResolve && (item.kp_id || item.imdb_id)) {
+          clearExtPlayer();
+          wrap.classList.add("active");
+          wrap.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:rgba(255,255,255,0.7);font-size:13px;">Загрузка плеера...</div>';
+          const qs = new URLSearchParams();
+          if (item.kp_id) qs.set("kp_id", String(item.kp_id));
+          if (item.imdb_id) qs.set("imdb_id", String(item.imdb_id));
+          fetch("/api/ext/resolve?" + qs.toString())
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+              if (data && data.found && data.alt_player) {
+                item.alt_player = data.alt_player;
+              }
+              if (state.selectedItem && state.selectedItem.bot_id === item.bot_id && state.detailStageMode === "player") {
+                mountExtPlayer(item, true);
+              }
+            })
+            .catch(function () {
+              if (state.selectedItem && state.selectedItem.bot_id === item.bot_id && state.detailStageMode === "player") {
+                mountExtPlayer(item, true);
+              }
+            });
+          return;
+        }
+
         const kpId = String(ap.kp_id || item.kp_id || "").replace(/\D/g, "");
         const imdbId = /^tt\d{5,12}$/i.test(String(ap.imdb_id || item.imdb_id || "").trim())
           ? String(ap.imdb_id || item.imdb_id).trim().toLowerCase()
           : "";
         let dataType = "";
         let dataId = "";
-        if (kpId) {
+        if (exactEmbedType && exactEmbedId) {
+          dataType = exactEmbedType;
+          dataId = exactEmbedId;
+        } else if (["movie", "serial", "series", "kp", "imdb"].includes(String(ap.data_type || "").toLowerCase()) && ap.data_id) {
+          dataType = String(ap.data_type).toLowerCase();
+          dataId = String(ap.data_id).replace(/[^a-zA-Z0-9_-]/g, "");
+        } else if (kpId) {
           dataType = "kp";
           dataId = kpId;
         } else if (imdbId) {
           dataType = "imdb";
           dataId = imdbId;
-        } else {
-          dataType = ["movie", "series", "kp", "imdb"].includes(String(ap.data_type || "").toLowerCase())
-            ? String(ap.data_type).toLowerCase()
-            : (item.type === "Сериал" ? "series" : "movie");
-          dataId = String(ap.data_id || "").replace(/[^a-zA-Z0-9_-]/g, "");
         }
-        const safeIframeUrl = sanitizeHttpsUrl(ap.iframe_url);
         const safePoster = sanitizeHttpsUrl(item.backdrop || item.poster);
         const mountKey = [safeIframeUrl, pubId, dataType, dataId].join("|");
-        if (_extMountedKey === mountKey && wrap.classList.contains("active") && wrap.childNodes.length > 0) {
+        if (_extMountedKey === mountKey && wrap.classList.contains("active") && wrap.childNodes.length > 0 && !_afterResolve) {
           return;
         }
 
@@ -11265,9 +11303,7 @@
         _extMountedKey = mountKey;
         wrap.classList.add("active");
 
-        const renderDirectIframe = function () {
-          if (!safeIframeUrl || !wrap.classList.contains("active") || _extMountedKey !== mountKey) return;
-          wrap.innerHTML = "";
+        if (safeIframeUrl) {
           const ifr = document.createElement("iframe");
           ifr.src = safeIframeUrl;
           ifr.setAttribute("allow", "autoplay; fullscreen; encrypted-media; picture-in-picture");
@@ -11278,16 +11314,10 @@
           ifr.style.height = "100%";
           ifr.style.border = "0";
           wrap.appendChild(ifr);
-        };
-
-        // Always prefer the canonical HTTPS iframe_url returned directly by the server API
-        if (safeIframeUrl) {
-          renderDirectIframe();
           return;
         }
 
-        // Fallback via SDK using kp/imdb IDs only when iframe_url is absent
-        if (pubId && dataId) {
+        if (pubId && dataType && dataId) {
           const ins = document.createElement("ins");
           ins.setAttribute("data-publisher-id", pubId);
           ins.setAttribute("data-type", dataType);
@@ -11301,15 +11331,39 @@
           }
           wrap.appendChild(ins);
 
-          loadExtPlayerSdk().then(function () {
+          const triggerSdkScan = function () {
             if (!wrap.classList.contains("active") || _extMountedKey !== mountKey) return;
             try {
               if (window.rendexSDK && typeof window.rendexSDK.init === "function") {
                 window.rendexSDK.init();
-              } else if (window.RendexSDK && typeof window.RendexSDK.init === "function") {
+                return;
+              }
+              if (window.RendexSDK && typeof window.RendexSDK.init === "function") {
                 window.RendexSDK.init();
+                return;
               }
             } catch (e) {}
+            if (!wrap.querySelector("iframe")) {
+              const sc = document.createElement("script");
+              sc.src = "https://graphicslab.io/sdk/v2/rendex-sdk.min.js";
+              sc.async = true;
+              sc.onerror = function () {
+                const sc2 = document.createElement("script");
+                sc2.src = "https://alt.graphicslab.io/sdk/v2/rendex-sdk.min.js";
+                sc2.async = true;
+                document.head.appendChild(sc2);
+              };
+              document.head.appendChild(sc);
+            }
+          };
+
+          loadExtPlayerSdk().then(function () {
+            triggerSdkScan();
+            _extFallbackTimer = setTimeout(function () {
+              if (wrap.classList.contains("active") && _extMountedKey === mountKey && !wrap.querySelector("iframe")) {
+                triggerSdkScan();
+              }
+            }, 900);
           });
         }
       }
@@ -11362,7 +11416,7 @@
       }
 
       async function fetchOnDemandAltPlayer(item) {
-        if (!item || !item.bot_id || hasAltPlayer(item) || isExtOnlyItem(item)) return;
+        if (!item || !item.bot_id || hasReadyAltEmbed(item) || isExtOnlyItem(item)) return;
         if (String(item.type || "").toLowerCase() === "аниме") return;
         if (!item.kp_id && !item.imdb_id) return;
         if (state.extResolved[item.bot_id]) return;

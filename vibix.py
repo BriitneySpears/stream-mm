@@ -207,6 +207,25 @@ def _is_anime_record(raw: dict[str, Any], anime_category_ids: set[int]) -> bool:
     return False
 
 
+_EMBED_TYPE_RE = re.compile(r'data-type\s*=\s*["\'](movie|serial|series|kp|imdb)["\']', re.IGNORECASE)
+_EMBED_ID_RE = re.compile(r'data-id\s*=\s*["\']([a-zA-Z0-9_-]{1,32})["\']', re.IGNORECASE)
+_EMBED_PUB_RE = re.compile(r'data-publisher-id\s*=\s*["\'](\d{1,20})["\']', re.IGNORECASE)
+
+
+def _parse_embed_code(raw: Any) -> tuple[str | None, str | None, str | None]:
+    """Safely extract (data_type, data_id, publisher_id) from Vibix embed_code string."""
+    s = str(raw or "").strip()
+    if not s:
+        return None, None, None
+    m_type = _EMBED_TYPE_RE.search(s)
+    m_id = _EMBED_ID_RE.search(s)
+    m_pub = _EMBED_PUB_RE.search(s)
+    e_type = m_type.group(1).lower() if m_type else None
+    e_id = m_id.group(1) if m_id else None
+    e_pub = m_pub.group(1) if m_pub else None
+    return e_type, e_id, e_pub
+
+
 def _safe_slug(title: str, vid: int) -> str:
     slug = _SLUG_BAD_RE.sub("-", str(title or "").strip().lower()).strip("-")
     if len(slug) > 56:
@@ -394,10 +413,21 @@ class VibixManager:
                     runtime INTEGER,
                     uploaded_at TEXT,
                     updated_ts INTEGER NOT NULL DEFAULT 0,
-                    is_anime INTEGER NOT NULL DEFAULT 0
+                    is_anime INTEGER NOT NULL DEFAULT 0,
+                    embed_type TEXT,
+                    embed_id TEXT
                 );
                 """
             )
+            # Safe migration for existing vibix_catalog.db files created before embed_code parsing
+            existing_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(vibix_videos)").fetchall()
+            }
+            if "embed_type" not in existing_cols:
+                conn.execute("ALTER TABLE vibix_videos ADD COLUMN embed_type TEXT;")
+            if "embed_id" not in existing_cols:
+                conn.execute("ALTER TABLE vibix_videos ADD COLUMN embed_id TEXT;")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_kp ON vibix_videos(kp_id) WHERE kp_id IS NOT NULL;")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_imdb ON vibix_videos(imdb_id) WHERE imdb_id IS NOT NULL AND imdb_id != '';")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_active_ts ON vibix_videos(is_anime, updated_ts DESC, vibix_id DESC);")
@@ -536,6 +566,7 @@ class VibixManager:
         year = _parse_year(raw.get("year"))
         quality = str(raw.get("quality") or "").strip()[:32] or None
         iframe_url = _sanitize_https_url(raw.get("iframe_url") or raw.get("iframe")) or None
+        embed_type, embed_id, _ = _parse_embed_code(raw.get("embed_code"))
         poster_url = _sanitize_https_url(raw.get("poster_url")) or None
         backdrop_url = _sanitize_https_url(raw.get("backdrop_url")) or None
         desc_raw = raw.get("description") or raw.get("description_short") or ""
@@ -559,6 +590,8 @@ class VibixManager:
             "year": year,
             "quality": quality,
             "iframe_url": iframe_url,
+            "embed_type": embed_type,
+            "embed_id": embed_id,
             "poster_url": poster_url,
             "backdrop_url": backdrop_url,
             "description": description,
@@ -578,12 +611,12 @@ class VibixManager:
         sql = """
             INSERT INTO vibix_videos (
                 vibix_id, media_type, kp_id, imdb_id, title, title_rus, title_eng,
-                year, quality, iframe_url, poster_url, backdrop_url, description,
+                year, quality, iframe_url, embed_type, embed_id, poster_url, backdrop_url, description,
                 genres_json, countries_json, rating_kp, rating_imdb, runtime,
                 uploaded_at, updated_ts, is_anime
             ) VALUES (
                 :vibix_id, :media_type, :kp_id, :imdb_id, :title, :title_rus, :title_eng,
-                :year, :quality, :iframe_url, :poster_url, :backdrop_url, :description,
+                :year, :quality, :iframe_url, :embed_type, :embed_id, :poster_url, :backdrop_url, :description,
                 :genres_json, :countries_json, :rating_kp, :rating_imdb, :runtime,
                 :uploaded_at, :updated_ts, :is_anime
             )
@@ -597,6 +630,8 @@ class VibixManager:
                 year = COALESCE(excluded.year, vibix_videos.year),
                 quality = COALESCE(excluded.quality, vibix_videos.quality),
                 iframe_url = COALESCE(excluded.iframe_url, vibix_videos.iframe_url),
+                embed_type = COALESCE(excluded.embed_type, vibix_videos.embed_type),
+                embed_id = COALESCE(excluded.embed_id, vibix_videos.embed_id),
                 poster_url = COALESCE(excluded.poster_url, vibix_videos.poster_url),
                 backdrop_url = COALESCE(excluded.backdrop_url, vibix_videos.backdrop_url),
                 description = COALESCE(excluded.description, vibix_videos.description),
@@ -777,7 +812,7 @@ class VibixManager:
                 cur = conn.execute(
                     """
                     SELECT vibix_id, media_type, kp_id, imdb_id, title, title_rus, title_eng,
-                           year, quality, iframe_url, poster_url, backdrop_url, description,
+                           year, quality, iframe_url, embed_type, embed_id, poster_url, backdrop_url, description,
                            genres_json, countries_json, rating_kp, rating_imdb, runtime,
                            uploaded_at, updated_ts
                     FROM vibix_videos
@@ -818,20 +853,27 @@ class VibixManager:
         mtype = _normalize_media_type(row.get("media_type"))
         kp_val = _parse_int(row.get("kp_id"))
         im_val = _normalize_imdb(row.get("imdb_id"))
-        if kp_val:
+        e_type = str(row.get("embed_type") or "").strip().lower() or None
+        e_id = str(row.get("embed_id") or "").strip() or None
+        if e_type and e_id:
+            data_type = e_type
+            data_id = e_id
+        elif kp_val:
             data_type = "kp"
             data_id = str(kp_val)
         elif im_val:
             data_type = "imdb"
             data_id = im_val
         else:
-            data_type = "series" if mtype == "serial" else "movie"
+            data_type = "serial" if mtype == "serial" else "movie"
             data_id = str(vid)
         return {
             "provider": "p2",
             "publisher_id": self.publisher_id,
             "data_type": data_type,
             "data_id": data_id,
+            "embed_type": e_type,
+            "embed_id": e_id,
             "vibix_id": str(vid),
             "iframe_url": _sanitize_https_url(row.get("iframe_url")),
             "quality": str(row.get("quality") or "").strip(),
@@ -1212,7 +1254,14 @@ class VibixManager:
             return None
 
         local_row = self.lookup_local_by_ids(kp_id=kp_val, imdb_id=im_val)
-        if local_row and _sanitize_https_url(local_row.get("iframe_url")):
+        has_ready_embed = bool(
+            local_row
+            and (
+                _sanitize_https_url(local_row.get("iframe_url"))
+                or (local_row.get("embed_type") and local_row.get("embed_id"))
+            )
+        )
+        if has_ready_embed:
             return self._build_alt_player(local_row)
 
         if not allow_live or not self._api_key:
