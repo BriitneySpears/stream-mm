@@ -744,12 +744,14 @@ PURGED_DATA: dict[str, Any] = load_purged_data()
 
 def is_purged_media(
     *,
-    s_key: str = "",
+    s_key: str | None = "",
+    bot_id: str | None = "",
     kp_id: int | str | None = None,
     imdb_id: str | None = None,
     tmdb_id: int | str | None = None,
 ) -> bool:
-    if s_key and s_key in PURGED_DATA["storage_keys"]:
+    key = str(s_key or bot_id or "")
+    if key and key in PURGED_DATA["storage_keys"]:
         return True
     if kp_id is not None and str(kp_id).isdigit() and int(kp_id) in PURGED_DATA["kp_ids"]:
         return True
@@ -16257,7 +16259,7 @@ def _get_lite_full_index() -> dict[str, Any]:
                         break
                 if dup:
                     continue
-            if is_purged_media(bot_id=f"vx{vid}", kp_id=kp_int, imdb_id=im_val or None):
+            if is_purged_media(s_key=f"vx{vid}", kp_id=kp_int, imdb_id=im_val or None):
                 continue
             if yr_int and 1900 <= yr_int <= 2100:
                 years_set.add(yr_int)
@@ -16708,7 +16710,7 @@ async def handle_lite_listing(
                             continue
                         if h_im and h_im in seen_imdb:
                             continue
-                        if is_purged_media(bot_id=hit.get("bot_id"), kp_id=h_kp, imdb_id=hit.get("imdb_id")):
+                        if is_purged_media(s_key=str(hit.get("bot_id") or ""), kp_id=h_kp, imdb_id=hit.get("imdb_id")):
                             continue
                         bid = str(hit.get("bot_id") or "")
                         if bid and bid not in seen_ids:
@@ -16782,7 +16784,7 @@ async def handle_lite_film(request):
         m_vx = re.search(r"(?:^|-)vx(\d+)$", raw_id.lower())
         if m_vx:
             cand = vibix_mgr.get_item_payload(int(m_vx.group(1)))
-            if cand and not is_purged_media(bot_id=cand.get("bot_id"), kp_id=cand.get("kp_id"), imdb_id=cand.get("imdb_id")):
+            if cand and not is_purged_media(s_key=str(cand.get("bot_id") or ""), kp_id=cand.get("kp_id"), imdb_id=cand.get("imdb_id")):
                 target_item = cand
     if target_item is None:
         html_404 = _lite_render_listing(
@@ -17127,7 +17129,7 @@ async def handle_ext_search(request):
         limit = 30
     items = vibix_mgr.search_local(q, limit=limit)
     # Exclude anything purged from Kino+
-    items = [it for it in items if not is_purged_media(bot_id=it.get("bot_id"), kp_id=it.get("kp_id"), imdb_id=it.get("imdb_id"))]
+    items = [it for it in items if not is_purged_media(s_key=str(it.get("bot_id") or ""), kp_id=it.get("kp_id"), imdb_id=it.get("imdb_id"))]
     return web.json_response({"items": items, "enabled": True}, headers={"Cache-Control": "no-store"})
 
 
@@ -17142,7 +17144,7 @@ async def handle_ext_item(request):
         return web.json_response({"error": "Invalid id"}, status=400)
     vid = int(raw_id)
     item = vibix_mgr.get_item_payload(vid)
-    if not item or is_purged_media(bot_id=item.get("bot_id"), kp_id=item.get("kp_id"), imdb_id=item.get("imdb_id")):
+    if not item or is_purged_media(s_key=str((item or {}).get("bot_id") or ""), kp_id=item.get("kp_id"), imdb_id=item.get("imdb_id")):
         return web.json_response({"error": "Not found"}, status=404)
     return web.json_response({"item": item}, headers={"Cache-Control": "no-store"})
 
