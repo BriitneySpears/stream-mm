@@ -89,6 +89,12 @@ from metadata_vault import (
     VALID_SOURCE_MODES as METADATA_SOURCE_MODES,
     build_csv_text as metadata_build_csv_text,
 )
+from vibix import (
+    DEFAULT_MAX_SITE_ITEMS as VIBIX_DEFAULT_MAX_SITE_ITEMS,
+    DEFAULT_VIBIX_API_BASE,
+    DEFAULT_VIBIX_PUBLISHER_ID,
+    VibixManager,
+)
 
 load_dotenv(override=True)
 
@@ -118,6 +124,14 @@ ANIME_ID_PREFIX = os.environ.get("ANIME_ID_PREFIX", "a").strip() or "a"
 ANIME_DEFAULT_MODE = os.environ.get("ANIME_DEFAULT_MODE", "aniliberty").strip().lower() or "aniliberty"
 ANIME_DEFAULT_QUALITY = os.environ.get("ANIME_DEFAULT_QUALITY", "1080").strip() or "1080"
 ANILIBERTY_API_BASE = os.environ.get("ANILIBERTY_API_BASE", "").strip()
+VIBIX_API_KEY = os.environ.get("VIBIX_API_KEY", "").strip()
+VIBIX_PUBLISHER_ID = os.environ.get("VIBIX_PUBLISHER_ID", DEFAULT_VIBIX_PUBLISHER_ID).strip() or DEFAULT_VIBIX_PUBLISHER_ID
+VIBIX_API_BASE = os.environ.get("VIBIX_API_BASE", DEFAULT_VIBIX_API_BASE).strip() or DEFAULT_VIBIX_API_BASE
+VIBIX_ENABLED_ENV = os.environ.get("VIBIX_ENABLED", "").strip()
+try:
+    VIBIX_MAX_SITE_ITEMS = int(os.environ.get("VIBIX_MAX_SITE_ITEMS", str(VIBIX_DEFAULT_MAX_SITE_ITEMS)).strip() or VIBIX_DEFAULT_MAX_SITE_ITEMS)
+except (TypeError, ValueError):
+    VIBIX_MAX_SITE_ITEMS = VIBIX_DEFAULT_MAX_SITE_ITEMS
 BRAND_FOOTER = os.environ.get("BRAND_FOOTER", "").strip()
 SITE_URL = os.environ.get("SITE_URL", "").strip()
 SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
@@ -845,6 +859,17 @@ aniliberty_mgr = AniLibertyManager(
     get_base_url=lambda: FQDN,
 )
 aniliberty_mgr.load_topics_for_chat(ANIME_FORUM_GROUP)
+
+# External Video Catalog & Player 2 manager (server-side API key only, anime excluded)
+vibix_mgr = VibixManager(
+    api_key=VIBIX_API_KEY,
+    publisher_id=VIBIX_PUBLISHER_ID,
+    api_base=VIBIX_API_BASE,
+    enabled=(VIBIX_ENABLED_ENV if VIBIX_ENABLED_ENV != "" else None),
+    db_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "vibix_catalog.db"),
+    max_site_items=VIBIX_MAX_SITE_ITEMS,
+    on_catalog_changed=_invalidate_all_runtime_caches,
+)
 
 # Standalone Metadata Vault (harvester + Supabase exporter + live /metadata explorer)
 _md_site_cache: dict[str, Any] = {"ts": 0.0, "items": [], "by_tmdb": {}, "by_imdb": {}}
@@ -3254,6 +3279,21 @@ def _build_site_catalog_items(
                 items.extend(anime_items)
         except Exception as ae:
             logger.warning(f"AniLiberty catalog merge error: {ae}")
+
+    if vibix_mgr.enabled:
+        try:
+            items = vibix_mgr.merge_with_site_items(
+                items,
+                is_purged_fn=is_purged_media,
+                type_filter=type_filter,
+                bot_id_filter=bot_id_filter,
+                stream_id_filter=stream_id_filter,
+                kp_id_filter=kp_id_filter,
+                imdb_id_filter=clean_imdb_filter,
+                since_iso=since_iso,
+            )
+        except Exception as ve:
+            logger.warning(f"Vibix catalog merge error: {ve}")
 
     items.sort(key=lambda it: (it.get("updated_at") or "", str(it.get("bot_id") or "")), reverse=True)
     return items
@@ -5970,6 +6010,8 @@ async def handle_callbacks(event):
         return
     if data.startswith("md:"):
         return
+    if data.startswith("vx:"):
+        return
 
     if data == "cap:refresh":
         uid = event.sender_id
@@ -7041,6 +7083,113 @@ async def handle_metadata_panel_command(event):
     await _render_metadata_panel(event, edit=False)
 
 
+async def _notify_admin_vibix(text: str) -> None:
+    target = ADMIN_ID
+    if not target:
+        return
+    try:
+        await bot.send_message(target, text, parse_mode="html", link_preview=False)
+    except Exception:
+        pass
+
+
+def _build_vibix_panel_payload() -> tuple[str, list[list[Any]]]:
+    st = vibix_mgr.get_stats()
+    text = vibix_mgr.format_panel_text()
+    toggle_lbl = "⏸ Выключить на сайте" if st["enabled"] else "▶️ Включить на сайте"
+    if st["running"]:
+        run_row = [
+            Button.inline("⏹ Остановить синхр.", data=b"vx:stop"),
+            Button.inline("🔄 Обновить статус", data=b"vx:refresh"),
+        ]
+    else:
+        run_row = [
+            Button.inline("🆕 Обновить новинки", data=b"vx:sync_inc"),
+            Button.inline("📥 Полная синхр.", data=b"vx:sync_full"),
+        ]
+    buttons = [
+        run_row,
+        [
+            Button.inline(toggle_lbl, data=b"vx:toggle"),
+            Button.inline("🔄 Статус", data=b"vx:refresh"),
+        ],
+    ]
+    return text, buttons
+
+
+async def _render_vibix_panel(event, *, edit: bool = False) -> None:
+    text, buttons = _build_vibix_panel_payload()
+    if edit:
+        try:
+            await event.edit(text, buttons=buttons, parse_mode="html", link_preview=False)
+            return
+        except MessageNotModifiedError:
+            return
+        except Exception:
+            pass
+    await event.respond(text, buttons=buttons, parse_mode="html", link_preview=False)
+
+
+@bot.on(events.CallbackQuery(pattern=r"^vx:"))
+async def handle_vibix_callbacks(event):
+    if not is_owner(event):
+        await event.answer("Доступно только владельцу.", alert=True)
+        return
+    data = (event.data or b"").decode("utf-8", errors="ignore")
+    action = data[3:]
+    if action == "refresh":
+        await event.answer("Обновлено")
+        await _render_vibix_panel(event, edit=True)
+        return
+    if action == "toggle":
+        new_state = vibix_mgr.toggle_enabled()
+        await event.answer("Включён" if new_state else "Выключен")
+        await _render_vibix_panel(event, edit=True)
+        return
+    if action == "sync_full":
+        ok, msg = vibix_mgr.start_sync(full=True, notify_cb=_notify_admin_vibix)
+        await event.answer(msg[:180], alert=not ok)
+        await _render_vibix_panel(event, edit=True)
+        return
+    if action == "sync_inc":
+        ok, msg = vibix_mgr.start_sync(full=False, notify_cb=_notify_admin_vibix)
+        await event.answer(msg[:180], alert=not ok)
+        await _render_vibix_panel(event, edit=True)
+        return
+    if action == "stop":
+        ok, msg = vibix_mgr.stop_sync()
+        await event.answer(msg[:180], alert=not ok)
+        await _render_vibix_panel(event, edit=True)
+        return
+    await event.answer()
+
+
+@bot.on(events.NewMessage(pattern=r"^/(?:vibix|p2|player2)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
+async def handle_vibix_panel_command(event):
+    if not is_owner(event):
+        return
+    raw = (event.raw_text or "").strip()
+    parts = raw.split(maxsplit=1)
+    sub = parts[1].strip().lower() if len(parts) > 1 else ""
+    if sub == "sync" or sub == "full":
+        ok, msg = vibix_mgr.start_sync(full=(sub == "full"), notify_cb=_notify_admin_vibix)
+        await event.respond(f"{'✅' if ok else '⚠️'} {html.escape(msg)}", parse_mode="html")
+        return
+    if sub == "stop":
+        ok, msg = vibix_mgr.stop_sync()
+        await event.respond(f"{'✅' if ok else '⚠️'} {html.escape(msg)}", parse_mode="html")
+        return
+    if sub in ("on", "enable"):
+        vibix_mgr.set_enabled(True)
+        await event.respond("🟢 Дополнительный каталог и Плеер 2 включены.")
+        return
+    if sub in ("off", "disable"):
+        vibix_mgr.set_enabled(False)
+        await event.respond("⚪️ Дополнительный каталог и Плеер 2 выключены.")
+        return
+    await _render_vibix_panel(event, edit=False)
+
+
 @bot.on(events.NewMessage(pattern=r"^/(?:anime|aniliberty|anime_panel)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
 async def handle_anime_panel_command(event):
     if not is_owner(event):
@@ -7316,6 +7465,7 @@ async def handle_start(event):
         "• `/intro` — загрузить, включить/выключить или удалить интро-заставку перед фильмами\n"
         "• `/anime` — панель управления AniLiberty (источник AniLiberty/Telegram, 1080p/720p, пауза/стоп/продолжить, темы)\n"
         "• `/metadata` — сборщик и выгрузка полной базы метаданных (kino_id, TMDB/IMDb, CSV/JSONL для Supabase → Telegram)\n"
+        "• `/vibix` — дополнительный каталог и Плеер 2 (синхронизация, фильтр аниме, вкл/выкл)\n"
         "• `/sub`, `/pro`, `/business` — выдать, продлить или снять API-подписку (Pro / Business / Free)\n"
         "• `/health` — проверить состояние бота"
     )
@@ -15644,6 +15794,8 @@ async def handle_miniapp_catalog(request):
         _title_extras_version,
         aniliberty_mgr.version,
         aniliberty_mgr.playback_mode,
+        vibix_mgr.version,
+        vibix_mgr.enabled,
         len(CATALOG),
         len(DISABLED_IDS),
         MINIAPP_SHORT_NAME,
@@ -15746,6 +15898,54 @@ async def handle_miniapp_catalog(request):
             "Cache-Control": "no-store",
         },
     )
+
+
+async def handle_ext_search(request):
+    """Search full synced external catalog DB (beyond feed cap). Public JSON, zero secrets."""
+    if not vibix_mgr.enabled:
+        return web.json_response({"items": [], "enabled": False}, headers={"Cache-Control": "no-store"})
+    q = (request.query.get("q") or "").strip()
+    if len(q) < 2:
+        return web.json_response({"items": [], "enabled": True}, headers={"Cache-Control": "no-store"})
+    try:
+        limit = max(1, min(int(request.query.get("limit") or 30), 60))
+    except (TypeError, ValueError):
+        limit = 30
+    items = vibix_mgr.search_local(q, limit=limit)
+    # Exclude anything purged from Kino+
+    items = [it for it in items if not is_purged_media(bot_id=it.get("bot_id"), kp_id=it.get("kp_id"), imdb_id=it.get("imdb_id"))]
+    return web.json_response({"items": items, "enabled": True}, headers={"Cache-Control": "no-store"})
+
+
+async def handle_ext_item(request):
+    """Return single external catalog item by numeric id (safe public JSON, zero secrets)."""
+    if not vibix_mgr.enabled:
+        return web.json_response({"error": "Unavailable"}, status=404, headers={"Cache-Control": "no-store"})
+    raw_id = (request.match_info.get("id") or "").strip()
+    if raw_id.lower().startswith("vx"):
+        raw_id = raw_id[2:]
+    if not raw_id.isdigit():
+        return web.json_response({"error": "Invalid id"}, status=400)
+    vid = int(raw_id)
+    item = vibix_mgr.get_item_payload(vid)
+    if not item or is_purged_media(bot_id=item.get("bot_id"), kp_id=item.get("kp_id"), imdb_id=item.get("imdb_id")):
+        return web.json_response({"error": "Not found"}, status=404)
+    return web.json_response({"item": item}, headers={"Cache-Control": "no-store"})
+
+
+async def handle_ext_resolve(request):
+    """Lazily resolve alternate player info for an existing title by kp_id / imdb_id."""
+    if not vibix_mgr.enabled:
+        return web.json_response({"found": False}, headers={"Cache-Control": "no-store"})
+    kp_id = parse_kp_id(request.query.get("kp_id"))
+    imdb_id = parse_imdb_id(request.query.get("imdb_id"))
+    if not kp_id and not imdb_id:
+        return web.json_response({"found": False}, headers={"Cache-Control": "no-store"})
+    alt = await vibix_mgr.resolve_by_ids(kp_id=kp_id, imdb_id=imdb_id, allow_live=True)
+    if not alt:
+        return web.json_response({"found": False}, headers={"Cache-Control": "no-store"})
+    return web.json_response({"found": True, "alt_player": alt}, headers={"Cache-Control": "no-store"})
+
 
 
 async def handle_miniapp_tmdb(request):
@@ -17920,6 +18120,9 @@ def create_app():
     app.router.add_get("/api/title/{id}", handle_api_title)
     app.router.add_get("/api/miniapp/catalog", handle_miniapp_catalog)
     app.router.add_get("/api/miniapp/tmdb", handle_miniapp_tmdb)
+    app.router.add_get("/api/ext/search", handle_ext_search)
+    app.router.add_get("/api/ext/item/{id}", handle_ext_item)
+    app.router.add_get("/api/ext/resolve", handle_ext_resolve)
 
     # Developer Portal Management API & Crypto Pay (@send) Webhook
     app.router.add_get("/api/developer/overview", handle_dev_overview)
@@ -18277,6 +18480,7 @@ async def main():
         await watch_party.close_all()
         await metadata_vault.close()
         await aniliberty_mgr.close()
+        await vibix_mgr.close()
         await dev_api.close()
         await runner.cleanup()
         await auth_manager.close()

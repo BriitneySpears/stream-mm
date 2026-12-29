@@ -3182,6 +3182,80 @@
       transition: transform 220ms var(--ease-out);
     }
 
+    .ext-player-wrap {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      z-index: 2;
+      overflow: hidden;
+    }
+
+    .ext-player-wrap.active {
+      display: block;
+    }
+
+    .ext-player-wrap iframe,
+    .ext-player-wrap ins {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #000000;
+    }
+
+    .player-source-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin: 0 0 12px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: var(--tg-theme-secondary-bg-color);
+      border: 1px solid var(--hairline);
+    }
+
+    .player-source-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--tg-theme-hint-color);
+      padding-left: 6px;
+      letter-spacing: 0.01em;
+    }
+
+    .player-source-btns {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .player-source-btn {
+      min-height: 34px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--tg-theme-text-color);
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+    }
+
+    .player-source-btn:hover {
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .player-source-btn.active {
+      background: #ee5087;
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+
     .player-stage.pseudo-fullscreen video,
     .player-stage:fullscreen video,
     .player-stage:-webkit-full-screen video {
@@ -7985,8 +8059,15 @@
             <div class="player-audio-menu" id="playerAudioMenu" role="menu" aria-label="Выбор озвучки"></div>
           </div>
           <button class="skip-intro-btn" id="skipIntroBtn" type="button" data-lg-button>Пропустить заставку ›</button>
+          <div class="ext-player-wrap" id="extPlayerWrap" data-lg-ignore></div>
           <div class="wp-reaction-layer" id="wpReactionLayer" aria-hidden="true" data-lg-ignore></div>
           <div class="player-overlay" id="playerOverlay" data-lg-ignore></div>
+        </div>
+
+        <!-- Neutral Player Switcher (shown only when both players exist for a title) -->
+        <div class="player-source-bar" id="playerSourceBar" style="display:none;">
+          <span class="player-source-label">Плеер</span>
+          <div class="player-source-btns" id="playerSourceBtns"></div>
         </div>
 
         <!-- Audio Language Switcher (player mode, directly under player) -->
@@ -8609,6 +8690,8 @@
         selectedAudioStreamId: "",
         selectedQuality: "",
         pendingLangSeekTime: 0,
+        activePlayerSource: "p1", // "p1" (native) | "p2" (alternate embed)
+        extResolved: {},
         skipIntroOnce: false,
         deepLinkHandled: false,
         activeProfileId: initialActiveProfileId,
@@ -10976,6 +11059,237 @@
         syncPlayerControlButtons();
       }
 
+      let _extSdkLoadPromise = null;
+      let _extFallbackTimer = null;
+      let _extMountedKey = "";
+
+      function sanitizeHttpsUrl(raw) {
+        const s = String(raw || "").trim();
+        if (!s) return "";
+        try {
+          const u = new URL(s.startsWith("//") ? ("https:" + s) : s);
+          return u.protocol === "https:" ? u.href : "";
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function isExtOnlyItem(item) {
+        if (!item) return false;
+        if (String(item.source || "").toLowerCase() === "ext_catalog") return true;
+        if (/^vx\d+$/i.test(String(item.bot_id || ""))) return true;
+        return false;
+      }
+
+      function hasAltPlayer(item) {
+        if (!item || !item.alt_player || typeof item.alt_player !== "object") return false;
+        const ap = item.alt_player;
+        const hasId = Boolean(ap.publisher_id && ap.data_id);
+        const hasIframe = Boolean(sanitizeHttpsUrl(ap.iframe_url));
+        return hasId || hasIframe;
+      }
+
+      function getEffectivePlayerSource(item) {
+        if (!item) return "p1";
+        if (isExtOnlyItem(item)) return "p2";
+        if (state.activePlayerSource === "p2" && hasAltPlayer(item)) return "p2";
+        return "p1";
+      }
+
+      function loadExtPlayerSdk() {
+        if (_extSdkLoadPromise) return _extSdkLoadPromise;
+        _extSdkLoadPromise = new Promise(function (resolve) {
+          const urls = [
+            "https://graphicslab.io/sdk/v2/rendex-sdk.min.js",
+            "https://alt.graphicslab.io/sdk/v2/rendex-sdk.min.js",
+          ];
+          let idx = 0;
+          function tryNext() {
+            if (idx >= urls.length) {
+              resolve(false);
+              return;
+            }
+            const src = urls[idx++];
+            const existing = document.querySelector('script[src="' + src + '"]');
+            if (existing) {
+              resolve(true);
+              return;
+            }
+            const sc = document.createElement("script");
+            sc.src = src;
+            sc.async = true;
+            sc.onload = function () { resolve(true); };
+            sc.onerror = function () { tryNext(); };
+            document.head.appendChild(sc);
+          }
+          tryNext();
+        });
+        return _extSdkLoadPromise;
+      }
+
+      function clearExtPlayer() {
+        if (_extFallbackTimer) {
+          clearTimeout(_extFallbackTimer);
+          _extFallbackTimer = null;
+        }
+        _extMountedKey = "";
+        const wrap = document.getElementById("extPlayerWrap");
+        if (wrap) {
+          wrap.classList.remove("active");
+          wrap.innerHTML = "";
+        }
+      }
+
+      function mountExtPlayer(item) {
+        const wrap = document.getElementById("extPlayerWrap");
+        if (!wrap || !hasAltPlayer(item)) return;
+        const ap = item.alt_player;
+        const pubId = String(ap.publisher_id || "").replace(/\D/g, "");
+        const dataId = String(ap.data_id || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        const dataType = ["movie", "series", "kp", "imdb"].includes(String(ap.data_type || "").toLowerCase())
+          ? String(ap.data_type).toLowerCase()
+          : (item.type === "Сериал" ? "series" : "movie");
+        const safeIframeUrl = sanitizeHttpsUrl(ap.iframe_url);
+        const safePoster = sanitizeHttpsUrl(item.backdrop || item.poster);
+        const mountKey = [pubId, dataType, dataId, safeIframeUrl].join("|");
+        if (_extMountedKey === mountKey && wrap.classList.contains("active") && wrap.childNodes.length > 0) {
+          return;
+        }
+
+        clearExtPlayer();
+        _extMountedKey = mountKey;
+        wrap.classList.add("active");
+
+        const renderIframeFallback = function () {
+          if (!safeIframeUrl || !wrap.classList.contains("active") || _extMountedKey !== mountKey) return;
+          if (wrap.querySelector("iframe")) return;
+          wrap.innerHTML = "";
+          const ifr = document.createElement("iframe");
+          ifr.src = safeIframeUrl;
+          ifr.setAttribute("allow", "autoplay; fullscreen; encrypted-media; picture-in-picture");
+          ifr.setAttribute("allowfullscreen", "true");
+          ifr.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+          ifr.setAttribute("loading", "eager");
+          ifr.style.width = "100%";
+          ifr.style.height = "100%";
+          ifr.style.border = "0";
+          wrap.appendChild(ifr);
+        };
+
+        if (pubId && dataId) {
+          const ins = document.createElement("ins");
+          ins.setAttribute("data-publisher-id", pubId);
+          ins.setAttribute("data-type", dataType);
+          ins.setAttribute("data-id", dataId);
+          ins.setAttribute("data-design", "5");
+          ins.setAttribute("data-color1", "#ee5087");
+          ins.setAttribute("data-width", "100%");
+          ins.setAttribute("data-height", "100%");
+          if (safePoster) {
+            ins.setAttribute("data-poster", safePoster);
+          }
+          wrap.appendChild(ins);
+
+          loadExtPlayerSdk().then(function () {
+            if (!wrap.classList.contains("active") || _extMountedKey !== mountKey) return;
+            try {
+              if (window.rendexSDK && typeof window.rendexSDK.init === "function") {
+                window.rendexSDK.init();
+              } else if (window.RendexSDK && typeof window.RendexSDK.init === "function") {
+                window.RendexSDK.init();
+              }
+            } catch (e) {}
+          });
+
+          if (safeIframeUrl) {
+            _extFallbackTimer = setTimeout(function () {
+              if (!wrap.querySelector("iframe")) {
+                renderIframeFallback();
+              }
+            }, 2200);
+          }
+        } else if (safeIframeUrl) {
+          renderIframeFallback();
+        }
+      }
+
+      function renderPlayerSourceBar(item) {
+        const bar = document.getElementById("playerSourceBar");
+        const btns = document.getElementById("playerSourceBtns");
+        if (!bar || !btns) return;
+        const showSwitcher = Boolean(item && !isExtOnlyItem(item) && hasAltPlayer(item));
+        if (!showSwitcher) {
+          btns.innerHTML = "";
+          bar.style.display = "none";
+          return;
+        }
+        const activeSrc = getEffectivePlayerSource(item);
+        btns.innerHTML = "";
+        [
+          { key: "p1", label: "Плеер 1" },
+          { key: "p2", label: "Плеер 2" },
+        ].forEach(function (opt) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "player-source-btn" + (activeSrc === opt.key ? " active" : "");
+          btn.textContent = opt.label;
+          btn.addEventListener("click", function () {
+            if (getEffectivePlayerSource(state.selectedItem) === opt.key && state.detailStageMode === "player") return;
+            haptic("light");
+            state.activePlayerSource = opt.key;
+            if (opt.key === "p2") {
+              const v = document.getElementById("videoPlayer");
+              savePlaybackProgress();
+              clearIntroPlaybackState();
+              try {
+                destroyHlsPlayer();
+                if (v) {
+                  v.pause();
+                }
+              } catch (e) {}
+              hidePlayerOverlay();
+            } else {
+              clearExtPlayer();
+            }
+            if (state.detailStageMode !== "player") {
+              state.detailStageMode = "player";
+            }
+            renderDetail(true);
+            window.scrollTo({ top: 0, behavior: "instant" });
+          });
+          btns.appendChild(btn);
+        });
+        bar.style.display = "flex";
+      }
+
+      async function fetchOnDemandAltPlayer(item) {
+        if (!item || !item.bot_id || hasAltPlayer(item) || isExtOnlyItem(item)) return;
+        if (String(item.type || "").toLowerCase() === "аниме") return;
+        if (!item.kp_id && !item.imdb_id) return;
+        if (state.extResolved[item.bot_id]) return;
+        state.extResolved[item.bot_id] = "loading";
+        try {
+          const qs = new URLSearchParams();
+          if (item.kp_id) qs.set("kp_id", String(item.kp_id));
+          if (item.imdb_id) qs.set("imdb_id", String(item.imdb_id));
+          const resp = await fetch("/api/ext/resolve?" + qs.toString());
+          if (!resp.ok) {
+            state.extResolved[item.bot_id] = "done";
+            return;
+          }
+          const data = await resp.json();
+          state.extResolved[item.bot_id] = "done";
+          if (data && data.found && data.alt_player) {
+            item.alt_player = data.alt_player;
+            if (state.selectedItem && state.selectedItem.bot_id === item.bot_id) {
+              renderPlayerSourceBar(item);
+            }
+          }
+        } catch (e) {
+          state.extResolved[item.bot_id] = "done";
+        }
+      }
+
       function openDetail(item, opts) {
         if (state.requiresAuth || (state.requireAuthToWatch && !state.user)) {
           showToast("Войдите или зарегистрируйтесь для просмотра");
@@ -11031,6 +11345,8 @@
           ? String(opts.audioStreamId)
           : ((prog && prog.audioStreamId) ? String(prog.audioStreamId) : "");
         state.pendingLangSeekTime = 0;
+        state.activePlayerSource = isExtOnlyItem(item) ? "p2" : "p1";
+        clearExtPlayer();
 
         syncDetailSeoHead(item, seasons[sIdx] || null);
 
@@ -11059,6 +11375,7 @@
 
         renderDetail(Boolean(opts && opts.autoplay));
         fetchOnDemandTmdb(item);
+        fetchOnDemandAltPlayer(item);
       }
 
       async function fetchOnDemandTmdb(item) {
@@ -11464,6 +11781,8 @@
           video.load();
         } catch (e) {}
         hidePlayerOverlay();
+        clearExtPlayer();
+        state.activePlayerSource = "p1";
         const pAudioWrapClose = document.getElementById("playerAudioWrap");
         if (pAudioWrapClose) pAudioWrapClose.classList.remove("open");
 
@@ -12014,11 +12333,15 @@
         const curQual = getEffectiveQualitySelection(curEp);
         const hasMultiQualities = curQual.options.length > 1;
 
-        const hasMultiAudioTracks = curTrack.tracks.length > 1;
+        const activePlayerSrc = getEffectivePlayerSource(item);
+        const isExtActive = Boolean(isPlayerMode && activePlayerSrc === "p2" && hasAltPlayer(item));
+        renderPlayerSourceBar(item);
+
+        const hasMultiAudioTracks = !isExtActive && curTrack.tracks.length > 1;
         const heroAudioBar = document.getElementById("heroAudioTrackBar");
         const heroAudioBtns = document.getElementById("heroAudioTrackBtns");
         if (heroAudioBar && heroAudioBtns) {
-          if (!isPlayerMode && hasMultiAudioTracks) {
+          if (!isPlayerMode && !isExtOnlyItem(item) && curTrack.tracks.length > 1) {
             renderAudioTrackButtonsInto(heroAudioBtns, curTrack, item, autoplay, "hero-audio-btn");
             heroAudioBar.classList.add("visible");
           } else {
@@ -12030,7 +12353,7 @@
         const heroQualityBar = document.getElementById("heroQualityBar");
         const heroQualityBtns = document.getElementById("heroQualityBtns");
         if (heroQualityBar && heroQualityBtns) {
-          if (!isPlayerMode && hasMultiQualities) {
+          if (!isPlayerMode && !isExtOnlyItem(item) && hasMultiQualities) {
             renderQualityButtonsInto(heroQualityBtns, curQual, item, "hero-audio-btn");
             heroQualityBar.classList.add("visible");
           } else {
@@ -12054,7 +12377,7 @@
         const qualityBar = document.getElementById("qualityTrackBar");
         const qualityBtns = document.getElementById("qualityTrackBtns");
         if (qualityBar && qualityBtns) {
-          if (isPlayerMode && hasMultiQualities) {
+          if (isPlayerMode && !isExtActive && hasMultiQualities) {
             renderQualityButtonsInto(qualityBtns, curQual, item, "audio-track-btn");
             qualityBar.style.display = "flex";
           } else {
@@ -12285,8 +12608,14 @@
         const fallbackUrls = getCurrentEpisodeUrls();
         const openWatchBtn = document.getElementById("openWatchBtn");
         const openInBotBtn = document.getElementById("openInBotBtn");
+        const wpBtnEl = document.getElementById("watchPartyBtn");
+        if (wpBtnEl) {
+          wpBtnEl.style.display = isExtActive ? "none" : "";
+        }
         if (openWatchBtn) {
-          if (isTelegramEnv) {
+          if (isExtActive) {
+            openWatchBtn.style.display = "none";
+          } else if (isTelegramEnv) {
             openWatchBtn.textContent = "Открыть в браузере";
             openWatchBtn.style.display = fallbackUrls.siteFilmUrl ? "inline-flex" : "none";
           } else {
@@ -12294,9 +12623,22 @@
             openWatchBtn.style.display = fallbackUrls.watchUrl ? "inline-flex" : "none";
           }
         }
-        if (openInBotBtn) openInBotBtn.style.display = fallbackUrls.botUrl ? "inline-flex" : "none";
+        if (openInBotBtn) openInBotBtn.style.display = (!isExtActive && fallbackUrls.botUrl) ? "inline-flex" : "none";
 
         if (isPlayerMode) {
+          if (isExtActive) {
+            clearIntroPlaybackState();
+            hidePlayerOverlay();
+            try {
+              destroyHlsPlayer();
+              video.pause();
+            } catch (e) {}
+            video.style.display = "none";
+            mountExtPlayer(item);
+            return;
+          }
+          clearExtPlayer();
+          video.style.display = "";
           if (!streamUrl) {
             clearIntroPlaybackState();
             showPlayerError("Ссылка на видеопоток не найдена.");
@@ -12511,7 +12853,7 @@
           if (mStream) streamId = decodeURIComponent(mStream[1]);
         }
         let watchUrl = "";
-        const isExternalHls = Boolean(curTrack.is_hls || isHlsStreamUrl(normUrl) || /^al\d+e/i.test(streamId));
+        const isExternalHls = Boolean(curTrack.is_hls || isHlsStreamUrl(normUrl) || /^al\d+e/i.test(streamId) || isExtOnlyItem(item) || /^vx\d+$/i.test(streamId));
         if (!isExternalHls) {
           if (streamId) {
             watchUrl = window.location.origin + "/watch/" + encodeURIComponent(streamId);
@@ -14077,6 +14419,7 @@
         const video = document.getElementById("videoPlayer");
         savePlaybackProgress();
         clearIntroPlaybackState();
+        clearExtPlayer();
         try { video.pause(); } catch (e) {}
         state.detailStageMode = "preview";
         renderDetail(false);

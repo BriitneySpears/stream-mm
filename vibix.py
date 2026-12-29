@@ -1,0 +1,1310 @@
+"""Server-side Vibix catalog sync, anime filtering, and player matching for Kino+.
+
+Security & privacy rules:
+- VIBIX_API_KEY is read strictly from environment / constructor and NEVER exposed
+  in public API payloads, logs, error messages, or HTML.
+- Only strict HTTPS URLs are stored and returned for iframe/poster/backdrop fields.
+- Parameterized SQLite queries are used everywhere.
+- User-facing item metadata uses neutral labels ("ext_catalog", "p2") so the
+  upstream balancer name never appears in Kino+ viewer UI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import sqlite3
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+import aiohttp
+
+logger = logging.getLogger("kino.vibix")
+
+DEFAULT_VIBIX_API_BASE = "https://vibix.org"
+DEFAULT_VIBIX_PUBLISHER_ID = "680901034"
+DEFAULT_MAX_SITE_ITEMS = 5000
+DEFAULT_PAGE_LIMIT = 100
+DEFAULT_MAX_PAGES = 1000
+RESOLVE_CACHE_TTL_SEC = 6 * 3600
+MISS_CACHE_TTL_SEC = 900
+
+_ANIME_RE = re.compile(r"(?:\bаниме\b|\banime\b|онгоинг\s+аниме)", re.IGNORECASE)
+_NON_ALNUM_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_SPACES_RE = re.compile(r"\s+")
+_IMDB_RE = re.compile(r"^tt\d{5,12}$", re.IGNORECASE)
+_DIGITS_RE = re.compile(r"^\d+$")
+_SLUG_BAD_RE = re.compile(r"[^a-zA-Z0-9а-яА-ЯёЁ]+")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sanitize_https_url(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s or len(s) > 1024:
+        return ""
+    if s.startswith("//"):
+        s = "https:" + s
+    try:
+        parsed = urlparse(s)
+    except Exception:
+        return ""
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return ""
+    return s
+
+
+def _normalize_title(raw: Any) -> str:
+    s = str(raw or "").strip().lower().replace("ё", "е")
+    if not s:
+        return ""
+    s = _NON_ALNUM_RE.sub(" ", s)
+    s = _SPACES_RE.sub(" ", s).strip()
+    return s
+
+
+def _normalize_imdb(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if _IMDB_RE.match(s):
+        return s
+    return ""
+
+
+def _parse_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    s = str(raw).strip()
+    if _DIGITS_RE.match(s):
+        val = int(s)
+        return val if val > 0 else None
+    return None
+
+
+def _parse_float(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+        if 0.0 < val <= 10.0:
+            return round(val, 1)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _parse_year(raw: Any) -> int | None:
+    val = _parse_int(raw)
+    if val is not None and 1888 <= val <= 2100:
+        return val
+    return None
+
+
+def _normalize_media_type(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("serial", "series", "tv", "show", "сериал"):
+        return "serial"
+    return "movie"
+
+
+def _parse_iso_ts(raw: Any) -> int:
+    s = str(raw or "").strip()
+    if not s:
+        return 0
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def _extract_names(val: Any) -> list[str]:
+    out: list[str] = []
+    if not val:
+        return out
+    if isinstance(val, str):
+        for part in val.split(","):
+            t = part.strip()
+            if t and t not in out:
+                out.append(t)
+        return out
+    if isinstance(val, list):
+        for elem in val:
+            if isinstance(elem, str):
+                t = elem.strip()
+                if t and t not in out:
+                    out.append(t)
+            elif isinstance(elem, dict):
+                t = str(elem.get("name") or elem.get("title") or "").strip()
+                if t and t not in out:
+                    out.append(t)
+    return out
+
+
+def _extract_category_ids(raw: dict[str, Any]) -> set[int]:
+    ids: set[int] = set()
+    for key in ("categories", "category", "category_ids", "category_id"):
+        val = raw.get(key)
+        if not val:
+            continue
+        if isinstance(val, list):
+            for el in val:
+                if isinstance(el, dict):
+                    cid = _parse_int(el.get("id"))
+                    if cid:
+                        ids.add(cid)
+                else:
+                    cid = _parse_int(el)
+                    if cid:
+                        ids.add(cid)
+        elif isinstance(val, dict):
+            cid = _parse_int(val.get("id"))
+            if cid:
+                ids.add(cid)
+        else:
+            cid = _parse_int(val)
+            if cid:
+                ids.add(cid)
+    return ids
+
+
+def _is_anime_record(raw: dict[str, Any], anime_category_ids: set[int]) -> bool:
+    if anime_category_ids:
+        if _extract_category_ids(raw) & anime_category_ids:
+            return True
+    for key in ("type", "category", "categories", "genre", "genres", "tags"):
+        val = raw.get(key)
+        if not val:
+            continue
+        if isinstance(val, str) and _ANIME_RE.search(val):
+            return True
+        if isinstance(val, dict):
+            for sub_k in ("name", "title", "code", "slug"):
+                sv = str(val.get(sub_k) or "")
+                if sv and _ANIME_RE.search(sv):
+                    return True
+        if isinstance(val, list):
+            for el in val:
+                if isinstance(el, str) and _ANIME_RE.search(el):
+                    return True
+                if isinstance(el, dict):
+                    for sub_k in ("name", "title", "code", "slug"):
+                        sv = str(el.get(sub_k) or "")
+                        if sv and _ANIME_RE.search(sv):
+                            return True
+    return False
+
+
+def _safe_slug(title: str, vid: int) -> str:
+    slug = _SLUG_BAD_RE.sub("-", str(title or "").strip().lower()).strip("-")
+    if len(slug) > 56:
+        slug = slug[:56].rstrip("-")
+    return f"{slug}-vx{vid}" if slug else f"vx{vid}"
+
+
+def _clean_secret_from_text(text: str, secret: str) -> str:
+    if not text:
+        return ""
+    out = str(text)
+    if secret:
+        out = out.replace(secret, "***")
+    return out[:300]
+
+
+def _bool_from_env(raw: str | bool | None, default: bool = True) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    s = str(raw).strip().lower()
+    if s in ("0", "false", "no", "off", "disabled"):
+        return False
+    if s in ("1", "true", "yes", "on", "enabled"):
+        return True
+    return default
+
+
+class VibixManager:
+    """Manages Vibix external catalog storage, sync, anime filtering, and matching."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str = "",
+        publisher_id: str = DEFAULT_VIBIX_PUBLISHER_ID,
+        api_base: str = DEFAULT_VIBIX_API_BASE,
+        enabled: bool | str | None = None,
+        db_path: str = "vibix_catalog.db",
+        max_site_items: int = DEFAULT_MAX_SITE_ITEMS,
+        on_catalog_changed: Callable[[], None] | None = None,
+    ) -> None:
+        self._api_key = str(api_key or "").strip()
+        pub_raw = str(publisher_id or DEFAULT_VIBIX_PUBLISHER_ID).strip()
+        self.publisher_id = pub_raw if _DIGITS_RE.match(pub_raw) else DEFAULT_VIBIX_PUBLISHER_ID
+        base = str(api_base or DEFAULT_VIBIX_API_BASE).strip().rstrip("/")
+        if not base.startswith("https://"):
+            base = DEFAULT_VIBIX_API_BASE
+        self.api_base = base
+        self.db_path = db_path
+        self.max_site_items = max(100, min(int(max_site_items or DEFAULT_MAX_SITE_ITEMS), 50000))
+        self._on_catalog_changed = on_catalog_changed
+
+        self._session: aiohttp.ClientSession | None = None
+        self._sync_task: asyncio.Task[Any] | None = None
+        self._stop_flag = False
+        self._version = 1
+
+        self._init_db()
+        stored_enabled = self._meta_get("enabled")
+        if stored_enabled is not None:
+            self._enabled = _bool_from_env(stored_enabled, default=bool(self._api_key))
+        elif enabled is not None:
+            self._enabled = _bool_from_env(enabled, default=bool(self._api_key))
+        else:
+            self._enabled = bool(self._api_key)
+
+        self._anime_category_ids: set[int] = self._load_anime_category_ids()
+        self._resolve_miss_ts: dict[str, float] = {}
+        self._resolve_last_api_ts: dict[str, float] = {}
+
+        # In-memory lightweight lookup index for fast merging in _build_site_catalog_items
+        self._index_version = -1
+        self._idx_by_kp: dict[int, dict[str, Any]] = {}
+        self._idx_by_imdb: dict[str, dict[str, Any]] = {}
+        self._idx_by_title_year: dict[tuple[str, int], dict[str, Any]] = {}
+        self._idx_recent_rows: list[dict[str, Any]] = []
+
+        self.progress: dict[str, Any] = {
+            "running": False,
+            "mode": "idle",
+            "page": 0,
+            "last_page": 0,
+            "processed": 0,
+            "saved": 0,
+            "skipped_anime": 0,
+            "last_sync_at": self._meta_get("last_sync_at") or "",
+            "last_error": self._meta_get("last_error") or "",
+        }
+
+    # ------------------------------------------------------------------
+    # Properties & lifecycle
+    # ------------------------------------------------------------------
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._api_key)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._enabled)
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def is_sync_running(self) -> bool:
+        return self._sync_task is not None and not self._sync_task.done()
+
+    def set_enabled(self, flag: bool) -> bool:
+        self._enabled = bool(flag)
+        self._meta_set("enabled", "1" if self._enabled else "0")
+        self._bump_version()
+        return self._enabled
+
+    def toggle_enabled(self) -> bool:
+        return self.set_enabled(not self._enabled)
+
+    def _bump_version(self) -> None:
+        self._version += 1
+        self._index_version = -1
+        if callable(self._on_catalog_changed):
+            try:
+                self._on_catalog_changed()
+            except Exception:
+                pass
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            timeout = aiohttp.ClientTimeout(total=25, connect=10)
+            self._session = aiohttp.ClientSession(timeout=timeout)
+        return self._session
+
+    async def close(self) -> None:
+        self._stop_flag = True
+        if self._sync_task and not self._sync_task.done():
+            self._sync_task.cancel()
+            try:
+                await asyncio.wait_for(self._sync_task, timeout=3.0)
+            except Exception:
+                pass
+        if self._session and not self._session.closed:
+            try:
+                await self._session.close()
+            except Exception:
+                pass
+        self._session = None
+
+    # ------------------------------------------------------------------
+    # SQLite storage (compact, WAL, parameterized)
+    # ------------------------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+        return conn
+
+    def _init_db(self) -> None:
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vibix_videos (
+                    vibix_id INTEGER PRIMARY KEY,
+                    media_type TEXT NOT NULL DEFAULT 'movie',
+                    kp_id INTEGER,
+                    imdb_id TEXT,
+                    title TEXT NOT NULL,
+                    title_rus TEXT,
+                    title_eng TEXT,
+                    year INTEGER,
+                    quality TEXT,
+                    iframe_url TEXT,
+                    poster_url TEXT,
+                    backdrop_url TEXT,
+                    description TEXT,
+                    genres_json TEXT,
+                    countries_json TEXT,
+                    rating_kp REAL,
+                    rating_imdb REAL,
+                    runtime INTEGER,
+                    uploaded_at TEXT,
+                    updated_ts INTEGER NOT NULL DEFAULT 0,
+                    is_anime INTEGER NOT NULL DEFAULT 0
+                );
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_kp ON vibix_videos(kp_id) WHERE kp_id IS NOT NULL;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_imdb ON vibix_videos(imdb_id) WHERE imdb_id IS NOT NULL AND imdb_id != '';")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_active_ts ON vibix_videos(is_anime, updated_ts DESC, vibix_id DESC);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vx_title ON vibix_videos(title);")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vibix_meta (
+                    k TEXT PRIMARY KEY,
+                    v TEXT
+                );
+                """
+            )
+            conn.commit()
+
+    def _meta_get(self, key: str) -> str | None:
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT v FROM vibix_meta WHERE k = ?", (key,)).fetchone()
+                return str(row["v"]) if row and row["v"] is not None else None
+        except Exception:
+            return None
+
+    def _meta_set(self, key: str, value: str) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO vibix_meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, str(value)),
+                )
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Vibix meta write error: %s", exc)
+
+    def _load_anime_category_ids(self) -> set[int]:
+        raw = self._meta_get("anime_category_ids")
+        if not raw:
+            return set()
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                return {int(x) for x in data if str(x).isdigit() and int(x) > 0}
+        except Exception:
+            pass
+        return set()
+
+    def _save_anime_category_ids(self, ids: set[int]) -> None:
+        self._anime_category_ids = set(ids)
+        self._meta_set("anime_category_ids", json.dumps(sorted(self._anime_category_ids)))
+
+    # ------------------------------------------------------------------
+    # HTTP API client (Bearer auth strictly server-side)
+    # ------------------------------------------------------------------
+    async def _api_get(self, path: str, params: dict[str, Any] | None = None, retries: int = 3) -> tuple[dict[str, Any] | None, int, str]:
+        if not self._api_key:
+            return None, 0, "API-ключ не задан"
+        url = f"{self.api_base}{path}"
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Accept": "application/json",
+            "User-Agent": "KinoPlus/1.0",
+        }
+        sess = await self._get_session()
+        last_err = ""
+        last_status = 0
+        for attempt in range(max(1, retries)):
+            if self._stop_flag and path.endswith("/links"):
+                return None, 0, "Остановлено"
+            try:
+                async with sess.get(url, headers=headers, params=params) as resp:
+                    last_status = resp.status
+                    if resp.status == 429:
+                        ra_raw = resp.headers.get("Retry-After") or "3"
+                        try:
+                            wait_s = min(max(float(ra_raw), 1.0), 30.0)
+                        except ValueError:
+                            wait_s = 3.0
+                        await asyncio.sleep(wait_s)
+                        last_err = "HTTP 429 (превышен лимит запросов)"
+                        continue
+                    if resp.status == 404:
+                        return None, 404, "Не найдено"
+                    if resp.status in (401, 403):
+                        return None, resp.status, f"HTTP {resp.status}: проверьте API-ключ или доступ"
+                    if resp.status >= 500:
+                        last_err = f"HTTP {resp.status}"
+                        await asyncio.sleep(min(2.0 * (attempt + 1), 8.0))
+                        continue
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        return data, resp.status, ""
+                    return {"data": data}, resp.status, ""
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_err = _clean_secret_from_text(str(exc), self._api_key)
+                if attempt + 1 < retries:
+                    await asyncio.sleep(min(1.5 * (attempt + 1), 6.0))
+        return None, last_status, last_err or "Ошибка запроса"
+
+    async def fetch_anime_category_ids(self) -> set[int]:
+        data, status, err = await self._api_get("/api/v1/publisher/videos/categories")
+        if not data or status != 200:
+            if err:
+                logger.warning("Vibix categories fetch failed (%s): %s", status, err)
+            return set(self._anime_category_ids)
+        rows = data.get("data")
+        if not isinstance(rows, list):
+            return set(self._anime_category_ids)
+        found: set[int] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            cid = _parse_int(row.get("id"))
+            name = str(row.get("name") or row.get("title") or "").strip()
+            code = str(row.get("code") or row.get("slug") or "").strip()
+            if cid and (_ANIME_RE.search(name) or _ANIME_RE.search(code)):
+                found.add(cid)
+        if found:
+            self._save_anime_category_ids(found)
+        return set(self._anime_category_ids)
+
+    # ------------------------------------------------------------------
+    # Record normalization & upsert
+    # ------------------------------------------------------------------
+    def _normalize_video_row(self, raw: dict[str, Any], anime_cat_ids: set[int]) -> dict[str, Any] | None:
+        vid = _parse_int(raw.get("id"))
+        if not vid:
+            return None
+        is_anime = 1 if _is_anime_record(raw, anime_cat_ids) else 0
+        media_type = _normalize_media_type(raw.get("type"))
+        kp_id = _parse_int(raw.get("kp_id") if raw.get("kp_id") is not None else raw.get("kinopoisk_id"))
+        imdb_id = _normalize_imdb(raw.get("imdb_id"))
+        title_rus = str(raw.get("name_rus") or "").strip() or None
+        title_eng = str(raw.get("name_eng") or raw.get("name_original") or "").strip() or None
+        title = title_rus or str(raw.get("name") or "").strip() or title_eng or f"Видео #{vid}"
+        year = _parse_year(raw.get("year"))
+        quality = str(raw.get("quality") or "").strip()[:32] or None
+        iframe_url = _sanitize_https_url(raw.get("iframe_url")) or None
+        poster_url = _sanitize_https_url(raw.get("poster_url")) or None
+        backdrop_url = _sanitize_https_url(raw.get("backdrop_url")) or None
+        desc_raw = raw.get("description") or raw.get("description_short") or ""
+        description = str(desc_raw).strip()[:2400] or None
+        genres = _extract_names(raw.get("genre") or raw.get("genres"))
+        countries = _extract_names(raw.get("country") or raw.get("countries"))
+        rating_kp = _parse_float(raw.get("kp_rating"))
+        rating_imdb = _parse_float(raw.get("imdb_rating"))
+        runtime = _parse_int(raw.get("duration"))
+        uploaded_at = str(raw.get("uploaded_at") or "").strip() or None
+        updated_ts = _parse_iso_ts(uploaded_at) or int(time.time())
+
+        return {
+            "vibix_id": vid,
+            "media_type": media_type,
+            "kp_id": kp_id,
+            "imdb_id": imdb_id or None,
+            "title": title[:240],
+            "title_rus": title_rus[:240] if title_rus else None,
+            "title_eng": title_eng[:240] if title_eng else None,
+            "year": year,
+            "quality": quality,
+            "iframe_url": iframe_url,
+            "poster_url": poster_url,
+            "backdrop_url": backdrop_url,
+            "description": description,
+            "genres_json": json.dumps(genres, ensure_ascii=False) if genres else None,
+            "countries_json": json.dumps(countries, ensure_ascii=False) if countries else None,
+            "rating_kp": rating_kp,
+            "rating_imdb": rating_imdb,
+            "runtime": runtime if (runtime and runtime <= 1500) else None,
+            "uploaded_at": uploaded_at,
+            "updated_ts": updated_ts,
+            "is_anime": is_anime,
+        }
+
+    def _upsert_rows(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        sql = """
+            INSERT INTO vibix_videos (
+                vibix_id, media_type, kp_id, imdb_id, title, title_rus, title_eng,
+                year, quality, iframe_url, poster_url, backdrop_url, description,
+                genres_json, countries_json, rating_kp, rating_imdb, runtime,
+                uploaded_at, updated_ts, is_anime
+            ) VALUES (
+                :vibix_id, :media_type, :kp_id, :imdb_id, :title, :title_rus, :title_eng,
+                :year, :quality, :iframe_url, :poster_url, :backdrop_url, :description,
+                :genres_json, :countries_json, :rating_kp, :rating_imdb, :runtime,
+                :uploaded_at, :updated_ts, :is_anime
+            )
+            ON CONFLICT(vibix_id) DO UPDATE SET
+                media_type = excluded.media_type,
+                kp_id = COALESCE(excluded.kp_id, vibix_videos.kp_id),
+                imdb_id = COALESCE(excluded.imdb_id, vibix_videos.imdb_id),
+                title = excluded.title,
+                title_rus = COALESCE(excluded.title_rus, vibix_videos.title_rus),
+                title_eng = COALESCE(excluded.title_eng, vibix_videos.title_eng),
+                year = COALESCE(excluded.year, vibix_videos.year),
+                quality = COALESCE(excluded.quality, vibix_videos.quality),
+                iframe_url = COALESCE(excluded.iframe_url, vibix_videos.iframe_url),
+                poster_url = COALESCE(excluded.poster_url, vibix_videos.poster_url),
+                backdrop_url = COALESCE(excluded.backdrop_url, vibix_videos.backdrop_url),
+                description = COALESCE(excluded.description, vibix_videos.description),
+                genres_json = COALESCE(excluded.genres_json, vibix_videos.genres_json),
+                countries_json = COALESCE(excluded.countries_json, vibix_videos.countries_json),
+                rating_kp = COALESCE(excluded.rating_kp, vibix_videos.rating_kp),
+                rating_imdb = COALESCE(excluded.rating_imdb, vibix_videos.rating_imdb),
+                runtime = COALESCE(excluded.runtime, vibix_videos.runtime),
+                uploaded_at = COALESCE(excluded.uploaded_at, vibix_videos.uploaded_at),
+                updated_ts = MAX(excluded.updated_ts, vibix_videos.updated_ts),
+                is_anime = MAX(excluded.is_anime, vibix_videos.is_anime)
+        """
+        with self._connect() as conn:
+            conn.executemany(sql, rows)
+            conn.commit()
+        return len(rows)
+
+    # ------------------------------------------------------------------
+    # Background catalog sync
+    # ------------------------------------------------------------------
+    def start_sync(
+        self,
+        *,
+        full: bool = False,
+        max_pages: int = DEFAULT_MAX_PAGES,
+        notify_cb: Callable[[str], Any] | None = None,
+    ) -> tuple[bool, str]:
+        if not self._api_key:
+            return False, "Не задан VIBIX_API_KEY в .env"
+        if self.is_sync_running():
+            return False, "Синхронизация уже выполняется"
+        self._stop_flag = False
+        self._sync_task = asyncio.create_task(
+            self.sync_catalog(full=full, max_pages=max_pages, notify_cb=notify_cb)
+        )
+        return True, "Запущена полная синхронизация каталога" if full else "Запущено обновление новинок"
+
+    def stop_sync(self) -> tuple[bool, str]:
+        if not self.is_sync_running():
+            return False, "Синхронизация сейчас не запущена"
+        self._stop_flag = True
+        return True, "Останавливаю синхронизацию..."
+
+    async def sync_catalog(
+        self,
+        *,
+        full: bool = False,
+        max_pages: int = DEFAULT_MAX_PAGES,
+        page_limit: int = DEFAULT_PAGE_LIMIT,
+        notify_cb: Callable[[str], Any] | None = None,
+    ) -> dict[str, Any]:
+        if not self._api_key:
+            self.progress["last_error"] = "Не задан VIBIX_API_KEY"
+            return dict(self.progress)
+
+        self._stop_flag = False
+        mode = "full" if full else "incremental"
+        updated_from = "" if full else (self._meta_get("last_sync_at") or "")
+        self.progress.update(
+            {
+                "running": True,
+                "mode": mode,
+                "page": 0,
+                "last_page": 0,
+                "processed": 0,
+                "saved": 0,
+                "skipped_anime": 0,
+                "last_error": "",
+            }
+        )
+        self._meta_set("last_error", "")
+        sync_started_iso = _utc_now_iso()
+
+        try:
+            anime_cat_ids = await self.fetch_anime_category_ids()
+            limit = max(10, min(int(page_limit or DEFAULT_PAGE_LIMIT), 100))
+            max_p = max(1, min(int(max_pages or DEFAULT_MAX_PAGES), 5000))
+            page = 1
+            last_page = 1
+            any_saved = False
+
+            while page <= min(last_page, max_p) and not self._stop_flag:
+                params: dict[str, Any] = {"page": page, "limit": limit}
+                if updated_from:
+                    params["updated_from"] = updated_from
+                data, status, err = await self._api_get("/api/v1/publisher/videos/links", params=params)
+                if not data or status != 200:
+                    msg = _clean_secret_from_text(err or f"HTTP {status}", self._api_key)
+                    self.progress["last_error"] = msg
+                    self._meta_set("last_error", msg)
+                    logger.warning("Vibix sync stopped on page %s: %s", page, msg)
+                    break
+
+                raw_items = data.get("data")
+                if not isinstance(raw_items, list) or not raw_items:
+                    break
+
+                meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                lp_raw = _parse_int(meta.get("last_page"))
+                if lp_raw:
+                    last_page = lp_raw
+                self.progress["page"] = page
+                self.progress["last_page"] = last_page
+
+                batch: list[dict[str, Any]] = []
+                skipped_anime = 0
+                for raw in raw_items:
+                    if not isinstance(raw, dict):
+                        continue
+                    self.progress["processed"] += 1
+                    norm = self._normalize_video_row(raw, anime_cat_ids)
+                    if not norm:
+                        continue
+                    if norm["is_anime"]:
+                        skipped_anime += 1
+                    batch.append(norm)
+
+                self.progress["skipped_anime"] += skipped_anime
+                if batch:
+                    self._upsert_rows(batch)
+                    saved_non_anime = sum(1 for r in batch if not r["is_anime"])
+                    self.progress["saved"] += saved_non_anime
+                    any_saved = True
+                    if page == 1 or page % 5 == 0:
+                        self._bump_version()
+
+                page += 1
+                await asyncio.sleep(0.25)
+
+            if any_saved:
+                self._bump_version()
+
+            if not self._stop_flag and not self.progress["last_error"]:
+                self.progress["last_sync_at"] = sync_started_iso
+                self._meta_set("last_sync_at", sync_started_iso)
+
+            if notify_cb is not None:
+                stats = self.get_stats()
+                summary = (
+                    f"✅ Синхронизация каталога завершена ({'полная' if full else 'новинки'})\n"
+                    f"• Фильмов: <code>{stats['movies']:,}</code> · Сериалов: <code>{stats['serials']:,}</code>\n"
+                    f"• Отфильтровано аниме: <code>{stats['anime_filtered']:,}</code>\n"
+                    f"• За проход обработано: <code>{self.progress['processed']:,}</code>"
+                )
+                if self._stop_flag:
+                    summary = "⏹ Синхронизация каталога остановлена вручную.\n" + summary
+                elif self.progress["last_error"]:
+                    summary = f"⚠️ Синхронизация завершилась с ошибкой: {self.progress['last_error']}\n" + summary
+                res = notify_cb(summary)
+                if asyncio.iscoroutine(res):
+                    await res
+        except asyncio.CancelledError:
+            self._stop_flag = True
+            raise
+        except Exception as exc:
+            err_msg = _clean_secret_from_text(str(exc), self._api_key)
+            self.progress["last_error"] = err_msg
+            self._meta_set("last_error", err_msg)
+            logger.exception("Vibix sync unexpected error")
+        finally:
+            self.progress["running"] = False
+            self.progress["mode"] = "idle"
+        return dict(self.progress)
+
+    # ------------------------------------------------------------------
+    # Lightweight in-memory index for fast catalog merging
+    # ------------------------------------------------------------------
+    def _ensure_index(self) -> None:
+        if self._index_version == self._version:
+            return
+        by_kp: dict[int, dict[str, Any]] = {}
+        by_imdb: dict[str, dict[str, Any]] = {}
+        by_ty: dict[tuple[str, int], dict[str, Any]] = {}
+        recent_rows: list[dict[str, Any]] = []
+
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    """
+                    SELECT vibix_id, media_type, kp_id, imdb_id, title, title_rus, title_eng,
+                           year, quality, iframe_url, poster_url, backdrop_url, description,
+                           genres_json, countries_json, rating_kp, rating_imdb, runtime,
+                           uploaded_at, updated_ts
+                    FROM vibix_videos
+                    WHERE is_anime = 0
+                    ORDER BY updated_ts DESC, vibix_id DESC
+                    """
+                )
+                for row in cur:
+                    d = dict(row)
+                    kp_id = d.get("kp_id")
+                    if kp_id and kp_id not in by_kp:
+                        by_kp[int(kp_id)] = d
+                    imdb_id = _normalize_imdb(d.get("imdb_id"))
+                    if imdb_id and imdb_id not in by_imdb:
+                        by_imdb[imdb_id] = d
+                    yr = d.get("year")
+                    if yr:
+                        for tk in (d.get("title"), d.get("title_rus"), d.get("title_eng")):
+                            nt = _normalize_title(tk)
+                            if nt and (nt, int(yr)) not in by_ty:
+                                by_ty[(nt, int(yr))] = d
+                    if len(recent_rows) < self.max_site_items:
+                        recent_rows.append(d)
+        except Exception as exc:
+            logger.warning("Vibix index build error: %s", exc)
+
+        self._idx_by_kp = by_kp
+        self._idx_by_imdb = by_imdb
+        self._idx_by_title_year = by_ty
+        self._idx_recent_rows = recent_rows
+        self._index_version = self._version
+
+    # ------------------------------------------------------------------
+    # Public payload builders (NO API key, neutral naming)
+    # ------------------------------------------------------------------
+    def _build_alt_player(self, row: dict[str, Any]) -> dict[str, Any]:
+        vid = int(row["vibix_id"])
+        mtype = _normalize_media_type(row.get("media_type"))
+        data_type = "series" if mtype == "serial" else "movie"
+        return {
+            "provider": "p2",
+            "publisher_id": self.publisher_id,
+            "data_type": data_type,
+            "data_id": str(vid),
+            "iframe_url": _sanitize_https_url(row.get("iframe_url")),
+            "quality": str(row.get("quality") or "").strip(),
+            "kp_id": _parse_int(row.get("kp_id")),
+            "imdb_id": _normalize_imdb(row.get("imdb_id")) or None,
+        }
+
+    def _row_to_site_item(self, row: dict[str, Any]) -> dict[str, Any]:
+        vid = int(row["vibix_id"])
+        mtype = _normalize_media_type(row.get("media_type"))
+        is_serial = mtype == "serial"
+        bot_id = f"vx{vid}"
+        title = str(row.get("title_rus") or row.get("title") or f"Видео #{vid}").strip()
+        orig_title = str(row.get("title_eng") or "").strip() or None
+        if orig_title and orig_title.lower() == title.lower():
+            orig_title = None
+        genres: list[str] = []
+        countries: list[str] = []
+        if row.get("genres_json"):
+            try:
+                parsed_g = json.loads(row["genres_json"])
+                if isinstance(parsed_g, list):
+                    genres = [str(x) for x in parsed_g if x]
+            except Exception:
+                pass
+        if row.get("countries_json"):
+            try:
+                parsed_c = json.loads(row["countries_json"])
+                if isinstance(parsed_c, list):
+                    countries = [str(x) for x in parsed_c if x]
+            except Exception:
+                pass
+
+        poster = _sanitize_https_url(row.get("poster_url")) or None
+        backdrop = _sanitize_https_url(row.get("backdrop_url")) or poster
+        updated_at = str(row.get("uploaded_at") or "").strip()
+        if not updated_at:
+            ts = int(row.get("updated_ts") or 0)
+            if ts > 0:
+                updated_at = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                updated_at = _utc_now_iso()
+
+        alt_player = self._build_alt_player(row)
+        qual = alt_player["quality"] or None
+        return {
+            "bot_id": bot_id,
+            "source": "ext_catalog",
+            "kp_id": _parse_int(row.get("kp_id")),
+            "tmdb_id": None,
+            "tmdb_type": "tv" if is_serial else "movie",
+            "imdb_id": _normalize_imdb(row.get("imdb_id")) or None,
+            "code": bot_id,
+            "size": None,
+            "title": title,
+            "original_title": orig_title,
+            "year": _parse_year(row.get("year")),
+            "type": "Сериал" if is_serial else "Фильм",
+            "rating_kp": _parse_float(row.get("rating_kp")),
+            "rating_tmdb": None,
+            "rating_imdb": _parse_float(row.get("rating_imdb")),
+            "rotten_tomatoes": None,
+            "metascore": None,
+            "age_rating": None,
+            "runtime": _parse_int(row.get("runtime")),
+            "director": None,
+            "tagline": None,
+            "countries": countries,
+            "poster": poster,
+            "backdrop": backdrop,
+            "logo": None,
+            "trailer_url": None,
+            "description": row.get("description") or None,
+            "genres": genres,
+            "cast": [],
+            "collab": None,
+            "discussion": None,
+            "languages": ["ru"],
+            "has_en": False,
+            "seo_slug": _safe_slug(title, vid),
+            "updated_at": updated_at,
+            "alt_player": alt_player,
+            "seasons": [
+                {
+                    "season": 1,
+                    "episodes": [
+                        {
+                            "number": 1,
+                            "stream_id": bot_id,
+                            "code": bot_id,
+                            "size": None,
+                            "url": "",
+                            "lang": "ru",
+                            "title": None,
+                            "quality": qual,
+                            "source": "ext_catalog",
+                            "is_external": True,
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def _find_match_for_item(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        kp_id = _parse_int(item.get("kp_id"))
+        if kp_id and kp_id in self._idx_by_kp:
+            return self._idx_by_kp[kp_id]
+        imdb_id = _normalize_imdb(item.get("imdb_id"))
+        if imdb_id and imdb_id in self._idx_by_imdb:
+            return self._idx_by_imdb[imdb_id]
+        yr = _parse_year(item.get("year"))
+        if yr:
+            for tk in (item.get("title"), item.get("original_title")):
+                nt = _normalize_title(tk)
+                if nt and (nt, yr) in self._idx_by_title_year:
+                    return self._idx_by_title_year[(nt, yr)]
+        return None
+
+    def merge_with_site_items(
+        self,
+        site_items: list[dict[str, Any]],
+        *,
+        is_purged_fn: Callable[..., bool] | None = None,
+        type_filter: str | None = None,
+        bot_id_filter: str | None = None,
+        stream_id_filter: str | None = None,
+        kp_id_filter: int | None = None,
+        imdb_id_filter: str | None = None,
+        since_iso: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Attach alt_player to matching non-anime Kino+ items & append unmatched Vibix catalog."""
+        if not self._enabled:
+            return site_items
+        self._ensure_index()
+        if not self._idx_recent_rows and not self._idx_by_kp and not self._idx_by_imdb:
+            return site_items
+
+        matched_vibix_ids: set[int] = set()
+        anime_kp_ids: set[int] = set()
+        anime_imdb_ids: set[str] = set()
+        anime_title_years: set[tuple[str, int]] = set()
+        existing_kp_ids: set[int] = set()
+        existing_imdb_ids: set[str] = set()
+        existing_title_years: set[tuple[str, int]] = set()
+
+        for it in site_items:
+            t_low = str(it.get("type") or "").strip().lower()
+            src_low = str(it.get("source") or "").strip().lower()
+            is_anime_item = (
+                t_low == "аниме"
+                or src_low in ("aniliberty", "telegram_anime")
+                or bool(it.get("al_id"))
+            )
+            kp = _parse_int(it.get("kp_id"))
+            im = _normalize_imdb(it.get("imdb_id"))
+            yr = _parse_year(it.get("year"))
+            t_keys = [nt for nt in (_normalize_title(it.get("title")), _normalize_title(it.get("original_title"))) if nt]
+
+            if is_anime_item:
+                if kp:
+                    anime_kp_ids.add(kp)
+                if im:
+                    anime_imdb_ids.add(im)
+                if yr:
+                    for nt in t_keys:
+                        anime_title_years.add((nt, yr))
+                continue
+
+            if kp:
+                existing_kp_ids.add(kp)
+            if im:
+                existing_imdb_ids.add(im)
+            if yr:
+                for nt in t_keys:
+                    existing_title_years.add((nt, yr))
+
+            match_row = self._find_match_for_item(it)
+            if match_row:
+                vid = int(match_row["vibix_id"])
+                matched_vibix_ids.add(vid)
+                it["alt_player"] = self._build_alt_player(match_row)
+
+        # If caller explicitly asked for a specific bot_id / stream_id that starts with vx
+        specific_vid: int | None = None
+        for cand in (bot_id_filter, stream_id_filter):
+            if cand and str(cand).lower().startswith("vx"):
+                parsed = _parse_int(str(cand)[2:])
+                if parsed:
+                    specific_vid = parsed
+                    break
+
+        if specific_vid is not None:
+            row = self._get_row_by_id(specific_vid)
+            if row and not row.get("is_anime"):
+                if not is_purged_fn or not self._is_purged_row(row, is_purged_fn):
+                    site_items.append(self._row_to_site_item(row))
+            return site_items
+
+        # If caller filtered by another specific bot_id/stream_id, don't append unrelated catalog
+        if bot_id_filter or stream_id_filter:
+            return site_items
+
+        tf_low = str(type_filter or "").strip().lower()
+        if tf_low == "аниме":
+            return site_items
+
+        # If caller filtered by kp_id / imdb_id and existing items didn't match, check local Vibix DB
+        if kp_id_filter is not None or imdb_id_filter:
+            if not site_items:
+                row = None
+                if kp_id_filter is not None:
+                    row = self._idx_by_kp.get(int(kp_id_filter))
+                if not row and imdb_id_filter:
+                    row = self._idx_by_imdb.get(_normalize_imdb(imdb_id_filter))
+                if row and not self._is_duplicate_of_anime(row, anime_kp_ids, anime_imdb_ids, anime_title_years):
+                    if not is_purged_fn or not self._is_purged_row(row, is_purged_fn):
+                        item = self._row_to_site_item(row)
+                        if not tf_low or item["type"].lower() == tf_low:
+                            site_items.append(item)
+            return site_items
+
+        # Append unmatched Vibix catalog slice (movies & series, zero anime)
+        for row in self._idx_recent_rows:
+            vid = int(row["vibix_id"])
+            if vid in matched_vibix_ids:
+                continue
+            kp = _parse_int(row.get("kp_id"))
+            im = _normalize_imdb(row.get("imdb_id"))
+            yr = _parse_year(row.get("year"))
+            if kp and kp in existing_kp_ids:
+                continue
+            if im and im in existing_imdb_ids:
+                continue
+            if yr:
+                dup_existing = False
+                for tk in (row.get("title"), row.get("title_rus"), row.get("title_eng")):
+                    nt = _normalize_title(tk)
+                    if nt and (nt, yr) in existing_title_years:
+                        dup_existing = True
+                        break
+                if dup_existing:
+                    continue
+            if self._is_duplicate_of_anime(row, anime_kp_ids, anime_imdb_ids, anime_title_years):
+                continue
+            if is_purged_fn and self._is_purged_row(row, is_purged_fn):
+                continue
+
+            item = self._row_to_site_item(row)
+            if tf_low and item["type"].lower() != tf_low:
+                continue
+            if since_iso and (item.get("updated_at") or "") < since_iso:
+                continue
+            site_items.append(item)
+
+        return site_items
+
+    @staticmethod
+    def _is_duplicate_of_anime(
+        row: dict[str, Any],
+        anime_kp_ids: set[int],
+        anime_imdb_ids: set[str],
+        anime_title_years: set[tuple[str, int]],
+    ) -> bool:
+        kp = _parse_int(row.get("kp_id"))
+        if kp and kp in anime_kp_ids:
+            return True
+        im = _normalize_imdb(row.get("imdb_id"))
+        if im and im in anime_imdb_ids:
+            return True
+        yr = _parse_year(row.get("year"))
+        if yr:
+            for tk in (row.get("title"), row.get("title_rus"), row.get("title_eng")):
+                nt = _normalize_title(tk)
+                if nt and (nt, yr) in anime_title_years:
+                    return True
+        return False
+
+    @staticmethod
+    def _is_purged_row(row: dict[str, Any], is_purged_fn: Callable[..., bool]) -> bool:
+        vid = int(row["vibix_id"])
+        try:
+            return bool(
+                is_purged_fn(
+                    bot_id=f"vx{vid}",
+                    kp_id=_parse_int(row.get("kp_id")),
+                    imdb_id=_normalize_imdb(row.get("imdb_id")) or None,
+                )
+            )
+        except TypeError:
+            try:
+                return bool(is_purged_fn(f"vx{vid}"))
+            except Exception:
+                return False
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------
+    # Direct lookups & search (covers full DB beyond max_site_items)
+    # ------------------------------------------------------------------
+    def _get_row_by_id(self, vibix_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM vibix_videos WHERE vibix_id = ?", (int(vibix_id),)).fetchone()
+            return dict(row) if row else None
+
+    def get_item_payload(self, vibix_id: int) -> dict[str, Any] | None:
+        if not self._enabled:
+            return None
+        row = self._get_row_by_id(int(vibix_id))
+        if not row or row.get("is_anime"):
+            return None
+        return self._row_to_site_item(row)
+
+    def search_local(self, query: str, limit: int = 40) -> list[dict[str, Any]]:
+        if not self._enabled:
+            return []
+        q = str(query or "").strip()
+        if not q or len(q) > 120:
+            return []
+        lim = max(1, min(int(limit or 40), 100))
+        q_low = q.lower()
+
+        kp_q = _parse_int(q[2:] if q_low.startswith("kp") else q)
+        imdb_q = _normalize_imdb(q)
+
+        params: list[Any] = []
+        where_parts = ["is_anime = 0"]
+        if imdb_q:
+            where_parts.append("imdb_id = ?")
+            params.append(imdb_q)
+        elif kp_q and (q_low.startswith("kp") or q.isdigit()):
+            where_parts.append("kp_id = ?")
+            params.append(kp_q)
+        else:
+            like = f"%{q}%"
+            where_parts.append("(title LIKE ? OR title_rus LIKE ? OR title_eng LIKE ?)")
+            params.extend([like, like, like])
+
+        sql = f"""
+            SELECT * FROM vibix_videos
+            WHERE {' AND '.join(where_parts)}
+            ORDER BY updated_ts DESC, vibix_id DESC
+            LIMIT ?
+        """
+        params.append(lim)
+        with self._connect() as conn:
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return [self._row_to_site_item(r) for r in rows]
+
+    def lookup_local_by_ids(self, *, kp_id: int | None = None, imdb_id: str | None = None) -> dict[str, Any] | None:
+        if not self._enabled:
+            return None
+        kp_val = _parse_int(kp_id)
+        im_val = _normalize_imdb(imdb_id)
+        with self._connect() as conn:
+            if kp_val:
+                row = conn.execute(
+                    "SELECT * FROM vibix_videos WHERE kp_id = ? AND is_anime = 0 LIMIT 1",
+                    (kp_val,),
+                ).fetchone()
+                if row:
+                    return dict(row)
+            if im_val:
+                row = conn.execute(
+                    "SELECT * FROM vibix_videos WHERE imdb_id = ? AND is_anime = 0 LIMIT 1",
+                    (im_val,),
+                ).fetchone()
+                if row:
+                    return dict(row)
+        return None
+
+    async def resolve_by_ids(self, *, kp_id: int | None = None, imdb_id: str | None = None, allow_live: bool = True) -> dict[str, Any] | None:
+        """Resolve alt_player for a title by kp_id/imdb_id (SQLite first, cached live API fallback)."""
+        if not self._enabled:
+            return None
+        kp_val = _parse_int(kp_id)
+        im_val = _normalize_imdb(imdb_id)
+        if not kp_val and not im_val:
+            return None
+
+        local_row = self.lookup_local_by_ids(kp_id=kp_val, imdb_id=im_val)
+        if local_row:
+            return self._build_alt_player(local_row)
+
+        if not allow_live or not self._api_key:
+            return None
+
+        cache_key = f"kp:{kp_val}" if kp_val else f"im:{im_val}"
+        now = time.monotonic()
+        miss_ts = self._resolve_miss_ts.get(cache_key, 0.0)
+        if miss_ts and (now - miss_ts) < MISS_CACHE_TTL_SEC:
+            return None
+        last_try = self._resolve_last_api_ts.get(cache_key, 0.0)
+        if last_try and (now - last_try) < RESOLVE_CACHE_TTL_SEC:
+            return None
+        self._resolve_last_api_ts[cache_key] = now
+
+        path = f"/api/v1/publisher/videos/kp/{kp_val}" if kp_val else f"/api/v1/publisher/videos/imdb/{im_val}"
+        data, status, _ = await self._api_get(path, retries=2)
+        if not data or status != 200:
+            self._resolve_miss_ts[cache_key] = now
+            return None
+
+        raw_obj = data.get("data") if isinstance(data.get("data"), dict) else data
+        if not isinstance(raw_obj, dict) or not _parse_int(raw_obj.get("id")):
+            self._resolve_miss_ts[cache_key] = now
+            return None
+
+        norm = self._normalize_video_row(raw_obj, self._anime_category_ids)
+        if not norm or norm["is_anime"]:
+            self._resolve_miss_ts[cache_key] = now
+            return None
+
+        self._upsert_rows([norm])
+        self._bump_version()
+        return self._build_alt_player(norm)
+
+    # ------------------------------------------------------------------
+    # Stats & Telegram admin panel formatting
+    # ------------------------------------------------------------------
+    def get_stats(self) -> dict[str, Any]:
+        movies = 0
+        serials = 0
+        anime_filtered = 0
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT media_type, is_anime, COUNT(*) AS cnt FROM vibix_videos GROUP BY media_type, is_anime"
+                ).fetchall()
+                for r in rows:
+                    cnt = int(r["cnt"] or 0)
+                    if int(r["is_anime"] or 0) == 1:
+                        anime_filtered += cnt
+                    elif str(r["media_type"] or "") == "serial":
+                        serials += cnt
+                    else:
+                        movies += cnt
+        except Exception:
+            pass
+
+        db_size_mb = 0.0
+        try:
+            if os.path.exists(self.db_path):
+                db_size_mb = round(os.path.getsize(self.db_path) / (1024 * 1024), 2)
+        except Exception:
+            pass
+
+        return {
+            "enabled": self._enabled,
+            "configured": self.is_configured,
+            "publisher_id": self.publisher_id,
+            "movies": movies,
+            "serials": serials,
+            "total": movies + serials,
+            "anime_filtered": anime_filtered,
+            "anime_categories": sorted(self._anime_category_ids),
+            "db_size_mb": db_size_mb,
+            "max_site_items": self.max_site_items,
+            "running": self.is_sync_running(),
+            "progress": dict(self.progress),
+        }
+
+    def format_panel_text(self) -> str:
+        st = self.get_stats()
+        prog = st["progress"]
+        status_lbl = "🟢 Включён" if st["enabled"] else "⚪️ Выключен"
+        if st["running"]:
+            p_mode = "Полная" if prog.get("mode") == "full" else "Новинки"
+            sync_lbl = f"🔄 {p_mode}: стр. {prog.get('page', 0)}/{prog.get('last_page', '?')} (+{prog.get('saved', 0)})"
+        else:
+            sync_lbl = "Ожидание"
+        key_lbl = "задан" if st["configured"] else "НЕ задан (добавьте VIBIX_API_KEY в .env)"
+        last_sync = prog.get("last_sync_at") or "ещё не запускалась"
+        err_line = f"\n• Ошибка: <code>{prog['last_error']}</code>" if prog.get("last_error") else ""
+        cats_lbl = ", ".join(str(x) for x in st["anime_categories"]) if st["anime_categories"] else "авто"
+        return (
+            f"🎬 <b>Vibix — Дополнительный каталог и Плеер 2</b>\n"
+            f"<i>В интерфейсе сайта название не показывается («Плеер 1» / «Плеер 2»).</i>\n\n"
+            f"• Состояние: <b>{status_lbl}</b>\n"
+            f"• API-ключ: <code>{key_lbl}</code>\n"
+            f"• Publisher ID: <code>{st['publisher_id']}</code>\n"
+            f"• Синхронизация: <b>{sync_lbl}</b>\n"
+            f"• Фильмов: <code>{st['movies']:,}</code> · Сериалов: <code>{st['serials']:,}</code> (всего: <code>{st['total']:,}</code>)\n"
+            f"• Скрыто аниме: <code>{st['anime_filtered']:,}</code> (категории: <code>{cats_lbl}</code>)\n"
+            f"• Лимит в ленте: <code>{st['max_site_items']:,}</code> (остальное доступно через поиск)\n"
+            f"• База на диске: <code>{st['db_size_mb']} MB</code>\n"
+            f"• Посл. обновление: <code>{last_sync}</code>{err_line}"
+        )
