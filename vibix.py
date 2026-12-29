@@ -250,7 +250,7 @@ class VibixManager:
         max_site_items: int = DEFAULT_MAX_SITE_ITEMS,
         on_catalog_changed: Callable[[], None] | None = None,
     ) -> None:
-        self._api_key = str(api_key or "").strip()
+        self._api_key = str(api_key or "").strip().strip("\"'`“”‘’«»")
         pub_raw = str(publisher_id or DEFAULT_VIBIX_PUBLISHER_ID).strip()
         self.publisher_id = pub_raw if _DIGITS_RE.match(pub_raw) else DEFAULT_VIBIX_PUBLISHER_ID
         base = str(api_base or DEFAULT_VIBIX_API_BASE).strip().rstrip("/")
