@@ -15947,6 +15947,25 @@ async def handle_ext_resolve(request):
     return web.json_response({"found": True, "alt_player": alt}, headers={"Cache-Control": "no-store"})
 
 
+async def handle_ext_meta(request):
+    """Return Player 2 seasons, episodes, and voiceovers (safe public JSON, zero secrets)."""
+    if not vibix_mgr.enabled:
+        return web.json_response(
+            {"found": False, "seasons": [], "voiceovers": [], "voiceovers_filtered": False},
+            headers={"Cache-Control": "no-store"},
+        )
+    kp_id = parse_kp_id(request.query.get("kp_id"))
+    imdb_id = parse_imdb_id(request.query.get("imdb_id"))
+    media_type = (request.query.get("media_type") or "").strip().lower()[:16]
+    meta = await vibix_mgr.get_ext_meta(
+        kp_id=kp_id,
+        imdb_id=imdb_id,
+        media_type=media_type or None,
+        allow_live=True,
+    )
+    return web.json_response(meta, headers={"Cache-Control": "no-store"})
+
+
 
 async def handle_miniapp_tmdb(request):
     """On-demand TMDB + OMDb metadata, ratings & cast lookup for a Mini App item."""
@@ -18123,6 +18142,7 @@ def create_app():
     app.router.add_get("/api/ext/search", handle_ext_search)
     app.router.add_get("/api/ext/item/{id}", handle_ext_item)
     app.router.add_get("/api/ext/resolve", handle_ext_resolve)
+    app.router.add_get("/api/ext/meta", handle_ext_meta)
 
     # Developer Portal Management API & Crypto Pay (@send) Webhook
     app.router.add_get("/api/developer/overview", handle_dev_overview)

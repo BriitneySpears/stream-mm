@@ -33,6 +33,9 @@ DEFAULT_PAGE_LIMIT = 100
 DEFAULT_MAX_PAGES = 1000
 RESOLVE_CACHE_TTL_SEC = 6 * 3600
 MISS_CACHE_TTL_SEC = 900
+VOICEOVERS_CACHE_TTL_SEC = 12 * 3600
+SERIAL_INFO_CACHE_TTL_SEC = 6 * 3600
+SERIAL_MISS_CACHE_TTL_SEC = 1800
 
 _ANIME_RE = re.compile(r"(?:\bаниме\b|\banime\b|онгоинг\s+аниме)", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^\w\s]+", re.UNICODE)
@@ -226,6 +229,189 @@ def _parse_embed_code(raw: Any) -> tuple[str | None, str | None, str | None]:
     return e_type, e_id, e_pub
 
 
+_VO_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+
+
+def _parse_voiceovers_payload(raw_data: Any) -> list[dict[str, str]]:
+    """Normalize Vibix voiceovers endpoint response into [{id, name}, ...]."""
+    if raw_data is None:
+        return []
+    src = raw_data.get("data") if isinstance(raw_data, dict) and "data" in raw_data else raw_data
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if isinstance(src, dict):
+        for k, v in src.items():
+            vid = str(k or "").strip()
+            name = str(v.get("name") or v.get("title") or "").strip() if isinstance(v, dict) else str(v or "").strip()
+            if vid and name and _VO_ID_RE.match(vid) and vid not in seen:
+                seen.add(vid)
+                out.append({"id": vid, "name": name[:80]})
+    elif isinstance(src, list):
+        for el in src:
+            if not isinstance(el, dict):
+                continue
+            raw_id = el.get("id") if el.get("id") is not None else el.get("voiceover_id")
+            vid = str(raw_id if raw_id is not None else "").strip()
+            name = str(el.get("name") or el.get("title") or el.get("label") or "").strip()
+            if vid and name and _VO_ID_RE.match(vid) and vid not in seen:
+                seen.add(vid)
+                out.append({"id": vid, "name": name[:80]})
+    return out
+
+
+def _extract_voiceover_ids_from_obj(obj: Any, acc: set[str]) -> None:
+    if isinstance(obj, dict):
+        for k in ("voiceover_id", "translation_id"):
+            val = obj.get(k)
+            if val is not None:
+                sv = str(val).strip()
+                if sv and _VO_ID_RE.match(sv):
+                    acc.add(sv)
+        for k in ("voiceover_ids", "voiceovers", "translations"):
+            val = obj.get(k)
+            if isinstance(val, list):
+                for el in val:
+                    if isinstance(el, dict):
+                        vid = el.get("id") if el.get("id") is not None else el.get("voiceover_id")
+                        if vid is not None:
+                            sv = str(vid).strip()
+                            if sv and _VO_ID_RE.match(sv):
+                                acc.add(sv)
+                    elif el is not None:
+                        sv = str(el).strip()
+                        if sv and _VO_ID_RE.match(sv):
+                            acc.add(sv)
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                _extract_voiceover_ids_from_obj(v, acc)
+    elif isinstance(obj, list):
+        for el in obj:
+            if isinstance(el, (dict, list)):
+                _extract_voiceover_ids_from_obj(el, acc)
+
+
+def _normalize_episode_numbers(raw_eps: Any) -> list[int]:
+    eps: set[int] = set()
+    if isinstance(raw_eps, int):
+        if 1 <= raw_eps <= 500:
+            return list(range(1, raw_eps + 1))
+        return []
+    if isinstance(raw_eps, str) and raw_eps.strip().isdigit():
+        cnt = int(raw_eps.strip())
+        if 1 <= cnt <= 500:
+            return list(range(1, cnt + 1))
+        return []
+    if isinstance(raw_eps, dict):
+        for k, v in raw_eps.items():
+            kn = _parse_int(k)
+            if kn and kn <= 2000:
+                eps.add(kn)
+            elif isinstance(v, dict):
+                vn = _parse_int(v.get("episode") or v.get("number") or v.get("ep"))
+                if vn and vn <= 2000:
+                    eps.add(vn)
+        return sorted(eps)
+    if isinstance(raw_eps, list):
+        for el in raw_eps:
+            if isinstance(el, dict):
+                en = _parse_int(el.get("episode") or el.get("number") or el.get("ep") or el.get("episode_number"))
+                if en and en <= 2000:
+                    eps.add(en)
+            else:
+                en = _parse_int(el)
+                if en and en <= 2000:
+                    eps.add(en)
+        return sorted(eps)
+    return []
+
+
+def _parse_serial_seasons_payload(raw_data: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """Parse Vibix /api/v1/serials/{kp|imdb}/{id} payload into sorted seasons + voiceover IDs.
+
+    Returns:
+        (seasons_list, voiceover_ids)
+        where seasons_list = [{"season": 1, "episodes": [1, 2, ...]}, ...]
+    """
+    if not raw_data:
+        return [], []
+    vo_ids: set[str] = set()
+    _extract_voiceover_ids_from_obj(raw_data, vo_ids)
+
+    season_map: dict[int, set[int]] = {}
+
+    def _add_season_eps(s_num: int | None, ep_nums: list[int]) -> None:
+        if not s_num or s_num < 1 or s_num > 200 or not ep_nums:
+            return
+        bucket = season_map.setdefault(int(s_num), set())
+        bucket.update(int(x) for x in ep_nums if 1 <= int(x) <= 2000)
+
+    def _walk_seasons(obj: Any) -> None:
+        if isinstance(obj, dict):
+            # Case: {"seasons": ...}
+            if "seasons" in obj and obj["seasons"] is not None:
+                _walk_seasons(obj["seasons"])
+                if season_map:
+                    return
+            # Case: {"season": 1, "episodes": ...} or {"number": 1, "episodes_count": 8}
+            s_cand = _parse_int(obj.get("season") if obj.get("season") is not None else obj.get("number") or obj.get("season_number"))
+            if s_cand is not None:
+                ep_field = (
+                    obj.get("episodes")
+                    if obj.get("episodes") is not None
+                    else obj.get("episodes_count")
+                    if obj.get("episodes_count") is not None
+                    else obj.get("episode_count")
+                    if obj.get("episode_count") is not None
+                    else obj.get("count")
+                )
+                if ep_field is not None:
+                    _add_season_eps(s_cand, _normalize_episode_numbers(ep_field))
+                    return
+                single_ep = _parse_int(obj.get("episode") or obj.get("episode_number"))
+                if single_ep:
+                    _add_season_eps(s_cand, [single_ep])
+                    return
+            # Case: {"1": 8, "2": 10} or {"1": {"episodes": [...]}} or {"1": [1,2,3]}
+            numeric_keys = [k for k in obj.keys() if str(k).strip().isdigit()]
+            if numeric_keys:
+                for k in numeric_keys:
+                    sn = _parse_int(k)
+                    v = obj[k]
+                    if isinstance(v, dict):
+                        ep_f = v.get("episodes") if v.get("episodes") is not None else v.get("episodes_count") or v.get("count")
+                        if ep_f is not None:
+                            _add_season_eps(sn, _normalize_episode_numbers(ep_f))
+                        else:
+                            _add_season_eps(sn, _normalize_episode_numbers(v))
+                    else:
+                        _add_season_eps(sn, _normalize_episode_numbers(v))
+                if season_map:
+                    return
+            # Case: {"seasons_count": 3, "episodes_count": 24}
+            sc = _parse_int(obj.get("seasons_count") or obj.get("season_count"))
+            ec = _parse_int(obj.get("episodes_count") or obj.get("episode_count"))
+            if sc and ec and 1 <= sc <= 50 and 1 <= ec <= 1000:
+                if sc == 1:
+                    _add_season_eps(1, list(range(1, ec + 1)))
+                    return
+            # Recurse into data wrapper if present
+            if "data" in obj and obj["data"] is not None:
+                _walk_seasons(obj["data"])
+        elif isinstance(obj, list):
+            for el in obj:
+                if isinstance(el, dict):
+                    _walk_seasons(el)
+
+    _walk_seasons(raw_data)
+
+    seasons_out: list[dict[str, Any]] = []
+    for s_num in sorted(season_map.keys()):
+        eps_sorted = sorted(season_map[s_num])
+        if eps_sorted:
+            seasons_out.append({"season": s_num, "episodes": eps_sorted})
+    return seasons_out, sorted(vo_ids)
+
+
 def _safe_slug(title: str, vid: int) -> str:
     slug = _SLUG_BAD_RE.sub("-", str(title or "").strip().lower()).strip("-")
     if len(slug) > 56:
@@ -297,6 +483,9 @@ class VibixManager:
         self._anime_category_ids: set[int] = self._load_anime_category_ids()
         self._resolve_miss_ts: dict[str, float] = {}
         self._resolve_last_api_ts: dict[str, float] = {}
+        self._voiceovers_cache: list[dict[str, str]] = []
+        self._voiceovers_cache_ts: float = 0.0
+        self._serial_miss_ts: dict[str, float] = {}
 
         # In-memory lightweight lookup index for fast merging in _build_site_catalog_items
         self._index_version = -1
@@ -437,6 +626,15 @@ class VibixManager:
                 CREATE TABLE IF NOT EXISTS vibix_meta (
                     k TEXT PRIMARY KEY,
                     v TEXT
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vibix_serial_info (
+                    cache_key TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_ts INTEGER NOT NULL DEFAULT 0
                 );
                 """
             )
@@ -1296,6 +1494,178 @@ class VibixManager:
         self._upsert_rows([norm])
         self._bump_version()
         return self._build_alt_player(norm)
+
+    # ------------------------------------------------------------------
+    # Voiceovers & serial seasons/episodes metadata (cached, safe JSON)
+    # ------------------------------------------------------------------
+    async def get_voiceovers(self, *, allow_live: bool = True) -> list[dict[str, str]]:
+        """Fetch and cache Vibix voiceovers list [{id, name}, ...] for 12 hours."""
+        now = time.time()
+        if self._voiceovers_cache and (now - self._voiceovers_cache_ts) < VOICEOVERS_CACHE_TTL_SEC:
+            return list(self._voiceovers_cache)
+
+        raw_json = self._meta_get("voiceovers_json")
+        raw_ts_s = self._meta_get("voiceovers_ts")
+        raw_ts = float(raw_ts_s) if raw_ts_s and raw_ts_s.replace(".", "", 1).isdigit() else 0.0
+        if raw_json:
+            try:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, list) and parsed:
+                    self._voiceovers_cache = parsed
+                    self._voiceovers_cache_ts = raw_ts
+                    if (now - raw_ts) < VOICEOVERS_CACHE_TTL_SEC:
+                        return list(parsed)
+            except Exception:
+                pass
+
+        if not allow_live or not self._api_key or not self._enabled:
+            return list(self._voiceovers_cache)
+
+        data, status, err = await self._api_get("/api/v1/publisher/videos/voiceovers", retries=2)
+        if not data or status != 200:
+            if err:
+                logger.warning("Vibix voiceovers fetch failed (%s): %s", status, err)
+            return list(self._voiceovers_cache)
+
+        items = _parse_voiceovers_payload(data)
+        if items:
+            self._voiceovers_cache = items
+            self._voiceovers_cache_ts = now
+            self._meta_set("voiceovers_json", json.dumps(items, ensure_ascii=False))
+            self._meta_set("voiceovers_ts", str(int(now)))
+        return list(self._voiceovers_cache)
+
+    def _serial_cache_get(self, cache_key: str) -> tuple[dict[str, Any] | None, int]:
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT payload_json, updated_ts FROM vibix_serial_info WHERE cache_key = ?",
+                    (cache_key,),
+                ).fetchone()
+                if not row:
+                    return None, 0
+                payload = json.loads(row["payload_json"])
+                if isinstance(payload, dict):
+                    return payload, int(row["updated_ts"] or 0)
+        except Exception:
+            pass
+        return None, 0
+
+    def _serial_cache_set(self, cache_key: str, payload: dict[str, Any]) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO vibix_serial_info(cache_key, payload_json, updated_ts)
+                    VALUES(?, ?, ?)
+                    ON CONFLICT(cache_key) DO UPDATE SET
+                        payload_json = excluded.payload_json,
+                        updated_ts = excluded.updated_ts
+                    """,
+                    (cache_key, json.dumps(payload, ensure_ascii=False), int(time.time())),
+                )
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Vibix serial info cache write error: %s", exc)
+
+    async def get_serial_info(
+        self,
+        *,
+        kp_id: int | None = None,
+        imdb_id: str | None = None,
+        allow_live: bool = True,
+    ) -> dict[str, Any]:
+        """Fetch and cache seasons/episodes structure from Vibix /api/v1/serials/{kp|imdb}/{id}."""
+        if not self._enabled:
+            return {"seasons": [], "voiceover_ids": []}
+        kp_val = _parse_int(kp_id)
+        im_val = _normalize_imdb(imdb_id)
+        if not kp_val and not im_val:
+            return {"seasons": [], "voiceover_ids": []}
+
+        cache_key = f"kp:{kp_val}" if kp_val else f"im:{im_val}"
+        cached, cached_ts = self._serial_cache_get(cache_key)
+        now = time.time()
+        if cached is not None and (now - cached_ts) < SERIAL_INFO_CACHE_TTL_SEC:
+            return cached
+
+        if not allow_live or not self._api_key:
+            return cached if cached is not None else {"seasons": [], "voiceover_ids": []}
+
+        miss_ts = self._serial_miss_ts.get(cache_key, 0.0)
+        if miss_ts and (time.monotonic() - miss_ts) < SERIAL_MISS_CACHE_TTL_SEC:
+            return cached if cached is not None else {"seasons": [], "voiceover_ids": []}
+
+        paths: list[str] = []
+        if kp_val:
+            paths.append(f"/api/v1/serials/kp/{kp_val}")
+        if im_val:
+            paths.append(f"/api/v1/serials/imdb/{im_val}")
+
+        seasons: list[dict[str, Any]] = []
+        vo_ids: list[str] = []
+        for path in paths:
+            data, status, _ = await self._api_get(path, retries=2)
+            if not data or status != 200:
+                continue
+            seasons, vo_ids = _parse_serial_seasons_payload(data)
+            if seasons or vo_ids:
+                break
+
+        if not seasons and not vo_ids:
+            self._serial_miss_ts[cache_key] = time.monotonic()
+            return cached if cached is not None else {"seasons": [], "voiceover_ids": []}
+
+        payload = {"seasons": seasons, "voiceover_ids": vo_ids}
+        self._serial_cache_set(cache_key, payload)
+        return payload
+
+    async def get_ext_meta(
+        self,
+        *,
+        kp_id: int | None = None,
+        imdb_id: str | None = None,
+        media_type: str | None = None,
+        allow_live: bool = True,
+    ) -> dict[str, Any]:
+        """Return safe public metadata (seasons, episodes, voiceovers) for Player 2 controls."""
+        if not self._enabled:
+            return {"found": False, "seasons": [], "voiceovers": [], "voiceovers_filtered": False}
+
+        kp_val = _parse_int(kp_id)
+        im_val = _normalize_imdb(imdb_id)
+        local_row = self.lookup_local_by_ids(kp_id=kp_val, imdb_id=im_val) if (kp_val or im_val) else None
+        if not kp_val and local_row:
+            kp_val = _parse_int(local_row.get("kp_id"))
+        if not im_val and local_row:
+            im_val = _normalize_imdb(local_row.get("imdb_id"))
+
+        mt = _normalize_media_type(media_type or (local_row.get("media_type") if local_row else None))
+        all_vo = await self.get_voiceovers(allow_live=allow_live)
+
+        seasons: list[dict[str, Any]] = []
+        vo_ids: list[str] = []
+        if mt == "serial" and (kp_val or im_val):
+            s_info = await self.get_serial_info(kp_id=kp_val, imdb_id=im_val, allow_live=allow_live)
+            seasons = s_info.get("seasons") or []
+            vo_ids = s_info.get("voiceover_ids") or []
+
+        vo_out = all_vo
+        vo_filtered = False
+        if vo_ids and all_vo:
+            id_set = {str(x) for x in vo_ids}
+            filtered = [v for v in all_vo if str(v.get("id")) in id_set]
+            if filtered:
+                vo_out = filtered
+                vo_filtered = True
+
+        found = bool(seasons or vo_out)
+        return {
+            "found": found,
+            "seasons": seasons,
+            "voiceovers": vo_out,
+            "voiceovers_filtered": vo_filtered,
+        }
 
     # ------------------------------------------------------------------
     # Stats & Telegram admin panel formatting
