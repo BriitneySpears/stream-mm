@@ -8904,13 +8904,34 @@
         return result;
       }
 
+      let _dedupeCache = { version: -1, len: -1, items: [] };
+      let _profilePoolCache = { version: -1, len: -1, profId: "", items: [] };
+
       function getProfileCatalogItems() {
-        const uniqueItems = dedupeCatalogItems(state.items);
+        const curLen = Array.isArray(state.items) ? state.items.length : 0;
+        if (_dedupeCache.version !== catalogDataVersion || _dedupeCache.len !== curLen) {
+          _dedupeCache = {
+            version: catalogDataVersion,
+            len: curLen,
+            items: dedupeCatalogItems(state.items),
+          };
+          _profilePoolCache.version = -1;
+        }
         const prof = getActiveProfile();
-        if (!prof || !prof.is_kid) return uniqueItems;
-        return uniqueItems.filter(function (it) {
-          return isItemAllowedForProfile(it, prof);
-        });
+        const profKey = (prof && prof.is_kid) ? String(prof.id || "kid") : "adult";
+        if (_profilePoolCache.version === catalogDataVersion && _profilePoolCache.len === curLen && _profilePoolCache.profId === profKey) {
+          return _profilePoolCache.items;
+        }
+        const filtered = (prof && prof.is_kid)
+          ? _dedupeCache.items.filter(function (it) { return isItemAllowedForProfile(it, prof); })
+          : _dedupeCache.items;
+        _profilePoolCache = {
+          version: catalogDataVersion,
+          len: curLen,
+          profId: profKey,
+          items: filtered,
+        };
+        return filtered;
       }
 
       var lgProfileBtn = null;
@@ -9187,6 +9208,40 @@
           .slice(0, maxCount || 6);
       }
 
+      const _searchHayCache = typeof WeakMap === "function" ? new WeakMap() : null;
+
+      function _getItemSearchHay(it) {
+        if (!it || typeof it !== "object") return "";
+        if (_searchHayCache) {
+          const cached = _searchHayCache.get(it);
+          if (cached !== undefined) return cached;
+        }
+        const castStr = Array.isArray(it.cast) && it.cast.length
+          ? it.cast.map(function (c) { return (c && c.name) || ""; }).join(" ")
+          : "";
+        const seasonsWords = Array.isArray(it.seasons) && it.seasons.length > 1
+          ? it.seasons.map(function (s) { return (s.season || 1) + " сезон"; }).join(" ")
+          : (Array.isArray(it.seasons) && it.seasons.length === 1 ? ((it.seasons[0].season || 1) + " сезон") : "");
+        const hay = (
+          (it.title || "") + " " +
+          (it.original_title || "") + " " +
+          (it.bot_id || "") + " " +
+          (it.code || "") + " " +
+          (it.kp_id ? ("kp" + it.kp_id + " " + it.kp_id) : "") + " " +
+          (it.tmdb_id ? ("tmdb" + it.tmdb_id + " " + it.tmdb_id) : "") + " " +
+          (it.imdb_id || "") + " " +
+          (it.director || "") + " " +
+          (it.year || "") + " " +
+          (it.type || "") + " " +
+          seasonsWords + " " +
+          (Array.isArray(it.countries) && it.countries.length ? it.countries.join(" ") : "") + " " +
+          (Array.isArray(it.genres) && it.genres.length ? it.genres.join(" ") : "") + " " +
+          castStr
+        ).toLowerCase();
+        if (_searchHayCache) _searchHayCache.set(it, hay);
+        return hay;
+      }
+
       function filterItemsByQuery(list, rawQuery) {
         const q = String(rawQuery || "").trim().toLowerCase();
         state.searchTargetSeason = 0;
@@ -9202,38 +9257,34 @@
           .replace(/\s+/g, " ")
           .trim();
         const tokens = cleanQ ? cleanQ.split(" ").filter(Boolean) : [];
-        return list.filter(function (it) {
-          const castStr = Array.isArray(it.cast)
-            ? it.cast.map(function (c) { return (c && c.name) || ""; }).join(" ")
-            : "";
-          const seasonsWords = Array.isArray(it.seasons)
-            ? it.seasons.map(function (s) { return (s.season || 1) + " сезон"; }).join(" ")
-            : "";
-          const hay = [
-            it.title || "",
-            it.original_title || "",
-            it.bot_id || "",
-            it.code || "",
-            it.kp_id ? ("kp" + it.kp_id + " " + it.kp_id) : "",
-            it.tmdb_id ? ("tmdb" + it.tmdb_id + " " + it.tmdb_id) : "",
-            it.imdb_id || "",
-            it.director || "",
-            it.year ? String(it.year) : "",
-            it.type || "",
-            seasonsWords,
-            Array.isArray(it.countries) ? it.countries.join(" ") : "",
-            Array.isArray(it.genres) ? it.genres.join(" ") : "",
-            castStr,
-          ].join(" ").toLowerCase();
-          if (hay.indexOf(q) !== -1) return true;
-          if (!tokens.length) return false;
-          const titleAndAlt = ((it.title || "") + " " + (it.original_title || "") + " " + (it.year || "") + " " + hay).toLowerCase();
-          if (!tokens.every(function (tk) { return titleAndAlt.indexOf(tk) !== -1; })) return false;
-          if (state.searchTargetSeason > 0 && Array.isArray(it.seasons) && it.seasons.length) {
-            return it.seasons.some(function (s) { return Number(s.season) === state.searchTargetSeason; });
+        const targetSeason = state.searchTargetSeason;
+        const out = [];
+        for (let i = 0; i < list.length; i++) {
+          const it = list[i];
+          const hay = _getItemSearchHay(it);
+          if (hay.indexOf(q) !== -1) {
+            out.push(it);
+            continue;
           }
-          return true;
-        });
+          if (!tokens.length) continue;
+          let allMatch = true;
+          for (let j = 0; j < tokens.length; j++) {
+            if (hay.indexOf(tokens[j]) === -1) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (!allMatch) continue;
+          if (targetSeason > 0 && Array.isArray(it.seasons) && it.seasons.length) {
+            let hasS = false;
+            for (let k = 0; k < it.seasons.length; k++) {
+              if (Number(it.seasons[k].season) === targetSeason) { hasS = true; break; }
+            }
+            if (!hasS) continue;
+          }
+          out.push(it);
+        }
+        return out;
       }
 
       function getFilteredItems() {
@@ -9961,6 +10012,10 @@
         renderSearchView();
       }
 
+      const SEARCH_PAGE_SIZE = 48;
+      let _searchRenderLimit = SEARCH_PAGE_SIZE;
+      let _lastSearchRenderQ = "";
+
       function getSearchRenderSig() {
         const favSig = Object.keys(state.favorites).filter(function (k) { return Boolean(state.favorites[k]); }).sort().join(",");
         return [
@@ -9968,6 +10023,7 @@
           state.loaded ? 1 : 0,
           state.activeProfileId || "adult",
           String(state.query || "").trim(),
+          _searchRenderLimit,
           getRecentSearches().join("|"),
           favSig,
           Object.keys(state.progressMap).length,
@@ -9978,6 +10034,11 @@
         const body = document.getElementById("searchBody");
         const countEl = document.getElementById("searchResultCount");
         if (!body) return;
+        const rawQ = String(state.query || "").trim();
+        if (rawQ !== _lastSearchRenderQ) {
+          _lastSearchRenderQ = rawQ;
+          _searchRenderLimit = SEARCH_PAGE_SIZE;
+        }
         const sig = getSearchRenderSig();
         if (!force && viewRenderCache.search === sig && body.children.length > 0) {
           return;
@@ -9985,8 +10046,7 @@
         viewRenderCache.search = sig;
         body.innerHTML = "";
 
-        const rawQ = String(state.query || "").trim();
-        const pool = getProfileCatalogItems().slice();
+        const pool = getProfileCatalogItems();
 
         if (!state.loaded && !pool.length) {
           if (countEl) countEl.textContent = "";
@@ -10081,9 +10141,11 @@
 
             const grid = document.createElement("div");
             grid.className = "catalog-grid";
+            const frag = document.createDocumentFragment();
             popular.forEach(function (item, idx) {
-              grid.appendChild(buildCardButton(item, "movie-card", idx));
+              frag.appendChild(buildCardButton(item, "movie-card", idx));
             });
+            grid.appendChild(frag);
             popBlock.appendChild(grid);
             body.appendChild(popBlock);
           }
@@ -10116,12 +10178,32 @@
           return;
         }
 
+        const visible = results.slice(0, _searchRenderLimit);
         const grid = document.createElement("div");
         grid.className = "catalog-grid";
-        results.forEach(function (item, idx) {
-          grid.appendChild(buildCardButton(item, "movie-card", idx));
-        });
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < visible.length; i++) {
+          frag.appendChild(buildCardButton(visible[i], "movie-card", i));
+        }
+        grid.appendChild(frag);
         body.appendChild(grid);
+
+        if (results.length > visible.length) {
+          const remaining = results.length - visible.length;
+          const moreWrap = document.createElement("div");
+          moreWrap.style.cssText = "display:flex;justify-content:center;padding:18px 0 8px;";
+          const moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.className = "secondary-btn";
+          moreBtn.textContent = "Показать ещё (" + Math.min(remaining, SEARCH_PAGE_SIZE) + " из " + remaining + ")";
+          moreBtn.addEventListener("click", function () {
+            haptic("light");
+            _searchRenderLimit += SEARCH_PAGE_SIZE;
+            renderSearchView(true);
+          });
+          moreWrap.appendChild(moreBtn);
+          body.appendChild(moreWrap);
+        }
       }
 
       function renderSearchDiscovery() {
@@ -13371,9 +13453,12 @@
       const clearSearchBtn = document.getElementById("clearSearchBtn");
       const sortSelect = document.getElementById("sortSelect");
 
+      let _searchInputTimer = null;
       if (searchInput) {
         searchInput.addEventListener("keydown", function (e) {
           if (e.key === "Enter") {
+            if (_searchInputTimer) { clearTimeout(_searchInputTimer); _searchInputTimer = null; }
+            state.query = searchInput.value;
             const val = searchInput.value.trim();
             if (val.length >= 2) saveRecentSearch(val);
             renderSearchView();
@@ -13384,15 +13469,26 @@
         });
 
         searchInput.addEventListener("input", function () {
-          state.query = searchInput.value;
-          if (clearSearchBtn) clearSearchBtn.classList.toggle("visible", Boolean(state.query));
-          renderSearchView();
+          const val = searchInput.value;
+          state.query = val;
+          if (clearSearchBtn) clearSearchBtn.classList.toggle("visible", Boolean(val));
+          if (_searchInputTimer) clearTimeout(_searchInputTimer);
+          if (!val.trim()) {
+            _searchInputTimer = null;
+            renderSearchView();
+            return;
+          }
+          _searchInputTimer = setTimeout(function () {
+            _searchInputTimer = null;
+            renderSearchView();
+          }, 160);
         });
       }
 
       if (clearSearchBtn) {
         clearSearchBtn.addEventListener("click", function () {
           haptic("light");
+          if (_searchInputTimer) { clearTimeout(_searchInputTimer); _searchInputTimer = null; }
           if (searchInput) {
             searchInput.value = "";
             searchInput.focus();
