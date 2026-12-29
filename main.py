@@ -89,6 +89,11 @@ from metadata_vault import (
     VALID_SOURCE_MODES as METADATA_SOURCE_MODES,
     build_csv_text as metadata_build_csv_text,
 )
+from lite_site import (
+    render_detail_page as _lite_render_detail,
+    render_listing_page as _lite_render_listing,
+    slugify_genre as _lite_slugify_genre,
+)
 from vibix import (
     DEFAULT_MAX_SITE_ITEMS as VIBIX_DEFAULT_MAX_SITE_ITEMS,
     DEFAULT_VIBIX_API_BASE,
@@ -14110,8 +14115,8 @@ async def handle_media(event):
 # aiohttp Web Server (Stream Endpoint with Range Requests)
 # ------------------------------------------------------------------------------
 async def handle_index(request):
-    """Serve the unified Kino+ catalog and cinema player in browser."""
-    return await handle_miniapp(request)
+    """Serve the fast minimalist SEO-first Kino+ homepage."""
+    return await handle_lite_listing(request, section="home")
 
 async def handle_health(request):
     """Railway health check endpoint."""
@@ -15117,7 +15122,14 @@ _SEO_META_MARKER_RE = re.compile(r"<!--\s*SEO_META_START\s*-->.*?<!--\s*SEO_META
 
 
 def _get_cached_site_items() -> list[dict[str, Any]]:
-    key = (_catalog_version, _title_extras_version, len(CATALOG), len(DISABLED_IDS))
+    key = (
+        _catalog_version,
+        _title_extras_version,
+        len(CATALOG),
+        len(DISABLED_IDS),
+        vibix_mgr.version,
+        vibix_mgr.enabled,
+    )
     if _SEO_ITEMS_CACHE["key"] != key:
         _SEO_ITEMS_CACHE["items"] = _build_site_catalog_items(include_unbound=True)
         _SEO_ITEMS_CACHE["key"] = key
@@ -15452,6 +15464,8 @@ async def handle_robots_txt(request):
             "Disallow: /embed-stream/",
             "Disallow: /app",
             "Disallow: /miniapp",
+            "Disallow: /old",
+            "Disallow: /search",
             "",
             f"Sitemap: {base_url}/sitemap.xml",
             "",
@@ -15598,6 +15612,226 @@ async def handle_miniapp(request):
         )
     _set_stream_pass_cookie(resp, request)
     return resp
+
+
+def _lite_html_response(request, html_str: str, *, status: int = 200, cache_control: str = "public, max-age=120") -> web.Response:
+    raw = html_str.encode("utf-8")
+    accept_enc = (request.headers.get("Accept-Encoding") or "").lower()
+    headers = {
+        "Vary": "Accept-Encoding",
+        "Cache-Control": cache_control,
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if "gzip" in accept_enc:
+        body = gzip.compress(raw, compresslevel=5)
+        headers["Content-Encoding"] = "gzip"
+    else:
+        body = raw
+    resp = web.Response(status=status, body=body, content_type="text/html", charset="utf-8", headers=headers)
+    _set_stream_pass_cookie(resp, request)
+    return resp
+
+
+def _lite_parse_page(request) -> int:
+    raw = str(request.query.get("page") or "").strip()
+    if raw.isdigit():
+        val = int(raw)
+        if 1 <= val <= 10000:
+            return val
+    return 1
+
+
+async def handle_old_miniapp(request):
+    """Serve the full previous Kino+ interface at /old with strict noindex so Google never duplicates."""
+    resp = await handle_miniapp(request)
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
+
+
+async def handle_lite_listing(
+    request,
+    *,
+    section: str = "home",
+    genre_slug: str = "",
+    year_val: int | None = None,
+):
+    base_url = _request_base_url(request)
+    all_items = _get_cached_site_items()
+    page = _lite_parse_page(request)
+    path = request.path or "/"
+    query = ""
+    noindex = False
+    active_nav = section
+    active_genre = ""
+    active_year = None
+
+    if section == "movies":
+        filtered = [it for it in all_items if str(it.get("type") or "") == "Фильм"]
+        heading = "Фильмы онлайн"
+        page_title = "Фильмы смотреть онлайн — Kino+"
+        desc = "Каталог фильмов онлайн в хорошем качестве: новинки, классика, поиск по жанру и году."
+    elif section == "series":
+        filtered = [it for it in all_items if str(it.get("type") or "") == "Сериал"]
+        heading = "Сериалы онлайн"
+        page_title = "Сериалы смотреть онлайн — Kino+"
+        desc = "Каталог сериалов онлайн с переключением сезонов, серий и озвучек."
+    elif section == "anime":
+        filtered = [it for it in all_items if str(it.get("type") or "") == "Аниме"]
+        heading = "Аниме онлайн"
+        page_title = "Аниме смотреть онлайн — Kino+"
+        desc = "Аниме сериалы и полнометражные фильмы онлайн в хорошем качестве."
+    elif section == "genre" and genre_slug:
+        active_nav = ""
+        active_genre = genre_slug
+        genre_label = ""
+        filtered = []
+        for it in all_items:
+            for g in it.get("genres") or []:
+                if _lite_slugify_genre(str(g)) == genre_slug:
+                    if not genre_label:
+                        genre_label = str(g).strip().capitalize()
+                    filtered.append(it)
+                    break
+        if not genre_label:
+            genre_label = genre_slug
+        heading = f"{genre_label} — смотреть онлайн"
+        page_title = f"{genre_label}: фильмы и сериалы онлайн — Kino+"
+        desc = f"Подборка тайтлов в жанре «{genre_label}» онлайн в хорошем качестве."
+    elif section == "year" and year_val is not None:
+        active_nav = ""
+        active_year = int(year_val)
+        filtered = [it for it in all_items if it.get("year") == active_year]
+        heading = f"Фильмы и сериалы {active_year} года"
+        page_title = f"Фильмы и сериалы {active_year} смотреть онлайн — Kino+"
+        desc = f"Новинки и лучшие фильмы, сериалы и аниме {active_year} года онлайн."
+    elif section == "search":
+        active_nav = ""
+        noindex = True
+        query = (request.query.get("q") or "").strip()[:120]
+        q_low = query.lower()
+        filtered = []
+        if query:
+            seen_ids: set[str] = set()
+            kp_q = parse_kp_id(query)
+            im_q = parse_imdb_id(query)
+            for it in all_items:
+                t1 = str(it.get("title") or "").lower()
+                t2 = str(it.get("original_title") or "").lower()
+                yr = str(it.get("year") or "")
+                kp_it = it.get("kp_id")
+                im_it = str(it.get("imdb_id") or "").lower()
+                matched = False
+                if im_q and im_it == im_q:
+                    matched = True
+                elif kp_q and kp_it and int(kp_it) == kp_q:
+                    matched = True
+                elif q_low in t1 or q_low in t2 or (q_low.isdigit() and q_low == yr):
+                    matched = True
+                if matched:
+                    bid = str(it.get("bot_id") or "")
+                    if bid:
+                        seen_ids.add(bid)
+                    filtered.append(it)
+            if vibix_mgr.enabled and len(query) >= 2:
+                try:
+                    ext_hits = vibix_mgr.search_local(query, limit=60)
+                    for hit in ext_hits:
+                        if is_purged_media(bot_id=hit.get("bot_id"), kp_id=hit.get("kp_id"), imdb_id=hit.get("imdb_id")):
+                            continue
+                        bid = str(hit.get("bot_id") or "")
+                        if bid and bid not in seen_ids:
+                            seen_ids.add(bid)
+                            filtered.append(hit)
+                except Exception:
+                    pass
+        heading = f"Поиск: «{query}»" if query else "Поиск по каталогу"
+        page_title = f"Поиск: {query} — Kino+" if query else "Поиск — Kino+"
+        desc = "Быстрый поиск по фильмам, сериалам, аниме, Кинопоиск ID и IMDb."
+    else:
+        filtered = all_items
+        heading = "Kino+ — фильмы, сериалы и аниме онлайн"
+        page_title = "Kino+ — фильмы, сериалы и аниме смотреть онлайн"
+        desc = "Лёгкий и быстрый каталог фильмов, сериалов и аниме без лишнего. Просто найдите и смотрите."
+
+    html_doc = _lite_render_listing(
+        base_url=base_url,
+        path=path,
+        all_items=all_items,
+        filtered_items=filtered,
+        heading=heading,
+        page_title=page_title,
+        description=desc,
+        active_nav=active_nav,
+        active_genre=active_genre,
+        active_year=active_year,
+        query=query,
+        page=page,
+        noindex=noindex,
+    )
+    cc = "no-store" if noindex else "public, max-age=120"
+    return _lite_html_response(request, html_doc, cache_control=cc)
+
+
+async def handle_lite_movies(request):
+    return await handle_lite_listing(request, section="movies")
+
+
+async def handle_lite_series(request):
+    return await handle_lite_listing(request, section="series")
+
+
+async def handle_lite_anime(request):
+    return await handle_lite_listing(request, section="anime")
+
+
+async def handle_lite_genre(request):
+    slug = (request.match_info.get("slug") or "").strip().lower()[:64]
+    return await handle_lite_listing(request, section="genre", genre_slug=slug)
+
+
+async def handle_lite_year(request):
+    raw_y = (request.match_info.get("year") or "").strip()
+    yv = int(raw_y) if raw_y.isdigit() else None
+    return await handle_lite_listing(request, section="year", year_val=yv)
+
+
+async def handle_lite_search(request):
+    return await handle_lite_listing(request, section="search")
+
+
+async def handle_lite_film(request):
+    base_url = _request_base_url(request)
+    target_item, season_num, raw_id = _resolve_seo_target(request)
+    if target_item is None and raw_id and vibix_mgr.enabled:
+        m_vx = re.search(r"(?:^|-)vx(\d+)$", raw_id.lower())
+        if m_vx:
+            cand = vibix_mgr.get_item_payload(int(m_vx.group(1)))
+            if cand and not is_purged_media(bot_id=cand.get("bot_id"), kp_id=cand.get("kp_id"), imdb_id=cand.get("imdb_id")):
+                target_item = cand
+    if target_item is None:
+        html_404 = _lite_render_listing(
+            base_url=base_url,
+            path=request.path or "/",
+            all_items=_get_cached_site_items(),
+            filtered_items=[],
+            heading="Страница не найдена",
+            page_title="404 — Kino+",
+            description="Фильм или сериал не найден. Попробуйте воспользоваться поиском.",
+            active_nav="",
+            noindex=True,
+        )
+        return _lite_html_response(request, html_404, status=404, cache_control="no-store")
+    raw_ep = (request.query.get("ep") or "").strip()
+    ep_num = int(raw_ep) if raw_ep.isdigit() and int(raw_ep) > 0 else None
+    html_doc = _lite_render_detail(
+        base_url=base_url,
+        item=target_item,
+        all_items=_get_cached_site_items(),
+        season_num=season_num,
+        episode_num=ep_num,
+    )
+    return _lite_html_response(request, html_doc, cache_control="public, max-age=180")
 
 
 def _make_verified_cookie_value(tg_user_id: int | None = None) -> str:
@@ -18107,6 +18341,15 @@ def create_app():
     app.router.add_get("/health", handle_health)
     app.router.add_get("/robots.txt", handle_robots_txt)
     app.router.add_get("/sitemap.xml", handle_sitemap_xml)
+    app.router.add_get("/movies", handle_lite_movies)
+    app.router.add_get("/series", handle_lite_series)
+    app.router.add_get("/anime", handle_lite_anime)
+    app.router.add_get("/genre/{slug}", handle_lite_genre)
+    app.router.add_get(r"/year/{year:\d{4}}", handle_lite_year)
+    app.router.add_get("/search", handle_lite_search)
+    app.router.add_get("/old", handle_old_miniapp)
+    app.router.add_get("/old/", handle_old_miniapp)
+    app.router.add_get("/old/{tail:.*}", handle_old_miniapp)
     app.router.add_get("/app", handle_miniapp)
     app.router.add_get("/miniapp", handle_miniapp)
     app.router.add_get("/developer", handle_developer_page)
@@ -18117,9 +18360,9 @@ def create_app():
     app.router.add_get("/metadata", handle_metadata_page)
     app.router.add_get("/metadata/", handle_metadata_page)
     app.router.add_get("/metadata/{id}", handle_metadata_page)
-    app.router.add_get("/film/{id}", handle_miniapp)
+    app.router.add_get("/film/{id}", handle_lite_film)
     app.router.add_get("/film/{id}/meta", handle_meta_page)
-    app.router.add_get(r"/film/{id}/season-{season:\d+}", handle_miniapp)
+    app.router.add_get(r"/film/{id}/season-{season:\d+}", handle_lite_film)
     app.router.add_get("/watch/{message_id}", handle_watch)
     app.router.add_get("/embed/{token}", handle_embed_player)
     app.router.add_get("/embed-stream/{token}", handle_embed_stream)

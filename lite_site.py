@@ -1,0 +1,876 @@
+"""Ultra-fast, minimalist, SEO-first SSR frontend for Kino+.
+
+Design philosophy:
+- Classic early-web / 90s-inspired clarity: crisp off-white paper, dark ink,
+  simple underlined links, zero blur/animations/profiles/splash screens.
+- Pure server-side HTML (tiny inline CSS, zero JS on listing pages).
+- Full Google-friendly semantics: clean URLs, breadcrumbs, canonical links,
+  OpenGraph tags, and Movie / TVSeries / BreadcrumbList JSON-LD.
+- Shares the exact same catalog and Player 1 / Player 2 backends as /old.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from typing import Any
+from urllib.parse import quote, urlencode, urlparse
+
+PAGE_SIZE = 30
+_CYR_MAP = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+_SAFE_VO_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+_SLUG_BAD_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _esc(val: Any) -> str:
+    return html.escape(str(val if val is not None else ""), quote=True)
+
+
+def _safe_url(raw: Any, *, allow_relative: bool = False) -> str:
+    s = str(raw or "").strip()
+    if not s or len(s) > 1024:
+        return ""
+    if allow_relative and s.startswith("/") and not s.startswith("//"):
+        return s
+    if s.startswith("//"):
+        s = "https:" + s
+    try:
+        parsed = urlparse(s)
+    except Exception:
+        return ""
+    if parsed.scheme.lower() in ("https", "http") and parsed.netloc:
+        return s if parsed.scheme.lower() == "https" else ""
+    return ""
+
+
+def _truncate(text: Any, limit: int = 158) -> str:
+    clean = re.sub(r"\s+", " ", str(text or "").strip())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,.;:-")
+    return f"{cut}…" if cut else clean[: limit - 1] + "…"
+
+
+def slugify_genre(name: str) -> str:
+    low = str(name or "").strip().lower()
+    trans = "".join(_CYR_MAP.get(ch, ch) for ch in low)
+    return _SLUG_BAD_RE.sub("-", trans).strip("-")[:48]
+
+
+def _item_slug(item: dict[str, Any]) -> str:
+    return str(item.get("seo_slug") or item.get("bot_id") or "").strip()
+
+
+def _item_url(item: dict[str, Any], season: int | None = None) -> str:
+    slug = quote(_item_slug(item), safe="-_.")
+    if not slug:
+        return "/"
+    if season and int(season) > 0:
+        return f"/film/{slug}/season-{int(season)}"
+    return f"/film/{slug}"
+
+
+def _item_type_label(item: dict[str, Any]) -> str:
+    t = str(item.get("type") or "").strip()
+    return t if t else "Фильм"
+
+
+def _is_ext_only(item: dict[str, Any]) -> bool:
+    if str(item.get("source") or "").lower() == "ext_catalog":
+        return True
+    if str(item.get("bot_id") or "").lower().startswith("vx"):
+        return True
+    return False
+
+
+def _has_alt_player(item: dict[str, Any]) -> bool:
+    ap = item.get("alt_player")
+    if not isinstance(ap, dict):
+        return False
+    return bool(_safe_url(ap.get("iframe_url")) or (ap.get("publisher_id") and (ap.get("embed_id") or ap.get("data_id"))))
+
+
+def _collect_facets(items: list[dict[str, Any]]) -> tuple[list[tuple[str, str, int]], list[int]]:
+    """Return (top_genres [(slug, name, count)], top_years)."""
+    g_counts: dict[str, tuple[str, int]] = {}
+    years: set[int] = set()
+    for it in items:
+        yr = it.get("year")
+        if isinstance(yr, int) and 1900 <= yr <= 2100:
+            years.add(yr)
+        for g in it.get("genres") or []:
+            gn = str(g or "").strip()
+            if not gn:
+                continue
+            gs = slugify_genre(gn)
+            if not gs:
+                continue
+            prev_name, prev_cnt = g_counts.get(gs, (gn.capitalize(), 0))
+            g_counts[gs] = (prev_name, prev_cnt + 1)
+    top_genres = sorted(
+        ((gs, name, cnt) for gs, (name, cnt) in g_counts.items()),
+        key=lambda x: (-x[2], x[1]),
+    )[:24]
+    top_years = sorted(years, reverse=True)[:18]
+    return top_genres, top_years
+
+
+def _dedupe_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for it in items:
+        bid = str(it.get("bot_id") or "")
+        if not bid or bid in seen:
+            continue
+        seen.add(bid)
+        out.append(it)
+    return out
+
+
+_CSS = """
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#f2f2ee;color:#141414;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+a{color:#0f47a1;text-decoration:underline;text-underline-offset:2px}
+a:visited{color:#5a2d82}
+a:hover{color:#c2255c}
+.wrap{max-width:1040px;margin:0 auto;background:#fff;border-left:1px solid #d4d4cc;border-right:1px solid #d4d4cc;min-height:100vh}
+.hdr{padding:12px 16px;border-bottom:2px solid #222;background:#fafaf7}
+.hdr-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.logo{font:700 22px/1 Georgia,"Times New Roman",serif;color:#111;text-decoration:none;letter-spacing:-0.02em}
+.logo:visited{color:#111}
+.logo span{color:#c2255c}
+.nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px}
+.nav a.active{font-weight:700;color:#c2255c;text-decoration:none}
+.old-link{color:#666!important;font-size:12px;margin-left:auto}
+.search{display:flex;gap:6px;margin-top:10px}
+.search input{flex:1;min-width:0;padding:6px 9px;font:14px/1.3 inherit;border:1px solid #999;background:#fff;color:#111}
+.search button{padding:6px 14px;font:600 13px/1.3 inherit;background:#222;color:#fff;border:1px solid #222;cursor:pointer}
+.search button:hover{background:#c2255c;border-color:#c2255c}
+.main{padding:14px 16px 24px}
+h1{margin:0 0 8px;font-size:20px;line-height:1.25;color:#111}
+h2{margin:18px 0 8px;font-size:15px;line-height:1.3;padding-bottom:4px;border-bottom:1px solid #ddd;color:#111}
+.sub{margin:0 0 12px;color:#555;font-size:13px}
+.crumbs{font-size:12px;color:#666;margin:0 0 10px}
+.crumbs a{color:#444}
+.facets{margin:10px 0 14px;padding:8px 10px;background:#f7f7f3;border:1px solid #dcdcd4;font-size:12px;line-height:1.7}
+.facets b{color:#222;margin-right:6px}
+.facets a{margin-right:8px;white-space:nowrap}
+.facets a.active{font-weight:700;color:#c2255c;text-decoration:none}
+.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px 12px;margin-top:10px}
+.card{display:flex;flex-direction:column;font-size:13px}
+.card-poster{display:block;aspect-ratio:2/3;background:#e6e6df;border:1px solid #ccc;overflow:hidden;text-decoration:none;position:relative}
+.card-poster img{width:100%;height:100%;object-fit:cover;display:block}
+.card-poster .no-img{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;color:#666;font-size:12px}
+.card-title{margin:5px 0 2px;font-weight:600;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card-meta{font-size:11.5px;color:#555;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:18px 0 6px;padding-top:12px;border-top:1px solid #ddd;font-size:13px}
+.pager a,.pager span{display:inline-block;padding:3px 8px;border:1px solid #ccc;text-decoration:none;background:#fafaf7}
+.pager span.cur{background:#222;color:#fff;border-color:#222;font-weight:700}
+.detail-head{display:flex;gap:16px;align-items:flex-start;margin:10px 0 14px}
+.detail-poster{flex:0 0 190px;aspect-ratio:2/3;background:#e6e6df;border:1px solid #bbb;overflow:hidden}
+.detail-poster img{width:100%;height:100%;object-fit:cover;display:block}
+.detail-info{flex:1;min-width:0}
+.orig{color:#666;font-size:13px;margin:-4px 0 8px}
+table.meta{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 10px}
+table.meta th{text-align:left;width:115px;padding:3px 8px 3px 0;color:#555;font-weight:600;vertical-align:top;border-bottom:1px dotted #ddd}
+table.meta td{padding:3px 0;border-bottom:1px dotted #ddd;color:#111}
+.desc{margin:10px 0 0;font-size:14px;line-height:1.5;color:#222}
+.player-box{margin:14px 0 10px;background:#000;border:1px solid #222;aspect-ratio:16/9;position:relative;overflow:hidden}
+.player-box video,.player-box iframe,.player-box ins{width:100%;height:100%;display:block;border:0}
+.player-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#ccc;font-size:13px;padding:12px;text-align:center}
+.p-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px;font-size:13px}
+.p-btn{padding:4px 11px;font:600 12.5px/1.2 inherit;border:1px solid #888;background:#f4f4ee;color:#111;cursor:pointer;text-decoration:none}
+.p-btn:hover{border-color:#c2255c;color:#c2255c}
+.p-btn.active{background:#c2255c;border-color:#c2255c;color:#fff}
+.vo-sel{padding:4px 6px;font:12.5px/1.2 inherit;border:1px solid #888;background:#fff;color:#111;max-width:210px}
+.eps-box{margin:10px 0 14px;padding:8px 10px;background:#f7f7f3;border:1px solid #dcdcd4}
+.eps-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px}
+.eps-row:first-child{margin-top:0}
+.eps-label{font-size:12px;font-weight:700;color:#444;margin-right:4px}
+.ep-link{display:inline-block;padding:2px 8px;border:1px solid #bbb;background:#fff;color:#0f47a1;text-decoration:none;font-size:12.5px}
+.ep-link.active{background:#222;color:#fff;border-color:#222;font-weight:700}
+.ftr{padding:12px 16px;border-top:1px solid #d4d4cc;background:#fafaf7;font-size:12px;color:#555;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
+@media(max-width:860px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:620px){
+.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
+.detail-head{flex-direction:column}
+.detail-poster{width:150px;flex:none}
+.hdr{padding:10px 12px}.main{padding:12px}.ftr{padding:10px 12px}
+}
+"""
+
+
+def _render_shell(
+    *,
+    title: str,
+    description: str,
+    canonical: str,
+    body_html: str,
+    active_nav: str = "",
+    query: str = "",
+    robots: str = "index, follow, max-image-preview:large",
+    og_type: str = "website",
+    og_image: str = "",
+    json_ld: list[dict[str, Any]] | None = None,
+) -> str:
+    og_img_tag = f'<meta property="og:image" content="{_esc(og_image)}" />' if og_image else ""
+    ld_tags = ""
+    if json_ld:
+        for block in json_ld:
+            ld_str = (
+                json.dumps(block, ensure_ascii=False)
+                .replace("<", "\\u003c")
+                .replace(">", "\\u003e")
+            )
+            ld_tags += f'\n<script type="application/ld+json">{ld_str}</script>'
+
+    def _nav_cls(key: str) -> str:
+        return ' class="active"' if active_nav == key else ""
+
+    return f"""<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>{_esc(title)}</title>
+<meta name="description" content="{_esc(_truncate(description, 158))}" />
+<meta name="robots" content="{_esc(robots)}" />
+<link rel="canonical" href="{_esc(canonical)}" />
+<meta property="og:type" content="{_esc(og_type)}" />
+<meta property="og:title" content="{_esc(title)}" />
+<meta property="og:description" content="{_esc(_truncate(description, 158))}" />
+<meta property="og:url" content="{_esc(canonical)}" />
+<meta property="og:site_name" content="Kino+" />
+{og_img_tag}{ld_tags}
+<style>{_CSS}</style>
+</head>
+<body>
+<div class="wrap">
+<header class="hdr">
+  <div class="hdr-top">
+    <a class="logo" href="/">Kino<span>+</span></a>
+    <nav class="nav" aria-label="Разделы">
+      <a href="/"{_nav_cls("home")}>Новинки</a>
+      <a href="/movies"{_nav_cls("movies")}>Фильмы</a>
+      <a href="/series"{_nav_cls("series")}>Сериалы</a>
+      <a href="/anime"{_nav_cls("anime")}>Аниме</a>
+      <a href="/#genres">Жанры</a>
+      <a href="/old" class="old-link">Старая версия</a>
+    </nav>
+  </div>
+  <form class="search" action="/search" method="get" role="search">
+    <input type="search" name="q" value="{_esc(query)}" placeholder="Поиск по названию, году, Кинопоиск ID или IMDb..." aria-label="Поиск" />
+    <button type="submit">Найти</button>
+  </form>
+</header>
+<main class="main">
+{body_html}
+</main>
+<footer class="ftr">
+  <div>Kino+ — быстрый каталог фильмов, сериалов и аниме</div>
+  <div>
+    <a href="/movies">Фильмы</a> ·
+    <a href="/series">Сериалы</a> ·
+    <a href="/anime">Аниме</a> ·
+    <a href="/sitemap.xml">Sitemap</a> ·
+    <a href="/old">Старая версия</a>
+  </div>
+</footer>
+</div>
+</body>
+</html>"""
+
+
+def _render_card(item: dict[str, Any]) -> str:
+    url = _item_url(item)
+    title = str(item.get("title") or "Без названия").strip()
+    year = item.get("year")
+    rating = item.get("rating_kp") or item.get("rating_imdb") or item.get("rating_tmdb")
+    poster = _safe_url(item.get("poster"))
+    meta_parts: list[str] = []
+    if year:
+        meta_parts.append(str(year))
+    if rating:
+        meta_parts.append(f"★{rating}")
+    t_lbl = _item_type_label(item)
+    if t_lbl != "Фильм":
+        meta_parts.append(t_lbl)
+    img_html = (
+        f'<img src="{_esc(poster)}" alt="{_esc(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />'
+        if poster
+        else f'<span class="no-img">{_esc(title)}</span>'
+    )
+    return (
+        f'<article class="card">'
+        f'<a class="card-poster" href="{_esc(url)}">{img_html}</a>'
+        f'<a class="card-title" href="{_esc(url)}">{_esc(title)}</a>'
+        f'<div class="card-meta">{_esc(" · ".join(meta_parts))}</div>'
+        f'</article>'
+    )
+
+
+def _render_pager(base_path: str, page: int, total_pages: int, extra_qs: dict[str, str] | None = None) -> str:
+    if total_pages <= 1:
+        return ""
+
+    def _href(p: int) -> str:
+        qs = dict(extra_qs or {})
+        if p > 1:
+            qs["page"] = str(p)
+        return f"{base_path}?{urlencode(qs)}" if qs else base_path
+
+    parts: list[str] = []
+    if page > 1:
+        parts.append(f'<a href="{_esc(_href(page - 1))}">← Назад</a>')
+    start = max(1, page - 3)
+    end = min(total_pages, page + 3)
+    if start > 1:
+        parts.append(f'<a href="{_esc(_href(1))}">1</a>')
+        if start > 2:
+            parts.append("<span>…</span>")
+    for p in range(start, end + 1):
+        if p == page:
+            parts.append(f'<span class="cur">{p}</span>')
+        else:
+            parts.append(f'<a href="{_esc(_href(p))}">{p}</a>')
+    if end < total_pages:
+        if end < total_pages - 1:
+            parts.append("<span>…</span>")
+        parts.append(f'<a href="{_esc(_href(total_pages))}">{total_pages}</a>')
+    if page < total_pages:
+        parts.append(f'<a href="{_esc(_href(page + 1))}">Вперёд →</a>')
+    return '<nav class="pager" aria-label="Страницы">' + "".join(parts) + "</nav>"
+
+
+def render_listing_page(
+    *,
+    base_url: str,
+    path: str,
+    all_items: list[dict[str, Any]],
+    filtered_items: list[dict[str, Any]],
+    heading: str,
+    page_title: str,
+    description: str,
+    active_nav: str = "home",
+    active_genre: str = "",
+    active_year: int | None = None,
+    query: str = "",
+    page: int = 1,
+    noindex: bool = False,
+) -> str:
+    deduped = _dedupe_items(filtered_items)
+    total = len(deduped)
+    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(1, min(int(page or 1), total_pages))
+    slice_items = deduped[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+
+    top_genres, top_years = _collect_facets(_dedupe_items(all_items))
+    genre_links = " ".join(
+        (
+            f'<a href="/genre/{_esc(gs)}" class="active">{_esc(gn)}</a>'
+            if gs == active_genre
+            else f'<a href="/genre/{_esc(gs)}">{_esc(gn)}</a>'
+        )
+        for gs, gn, _ in top_genres
+    )
+    year_links = " ".join(
+        (
+            f'<a href="/year/{y}" class="active">{y}</a>'
+            if y == active_year
+            else f'<a href="/year/{y}">{y}</a>'
+        )
+        for y in top_years
+    )
+
+    facets_html = ""
+    if top_genres or top_years:
+        facets_html = '<div class="facets" id="genres">'
+        if genre_links:
+            facets_html += f'<div><b>Жанры:</b> {genre_links}</div>'
+        if year_links:
+            facets_html += f'<div><b>Годы:</b> {year_links}</div>'
+        facets_html += "</div>"
+
+    cards_html = (
+        '<div class="grid">' + "".join(_render_card(it) for it in slice_items) + "</div>"
+        if slice_items
+        else '<p class="sub">По вашему запросу ничего не найдено.</p>'
+    )
+
+    extra_qs = {"q": query} if query else None
+    canon_qs = ""
+    if query:
+        canon_qs = "?" + urlencode({"q": query})
+    elif page > 1:
+        canon_qs = f"?page={page}"
+    canonical = f"{base_url.rstrip('/')}{path}{canon_qs}"
+
+    title_full = f"{page_title} — стр. {page}" if page > 1 else page_title
+    body = (
+        f"<h1>{_esc(heading)}</h1>"
+        f'<p class="sub">{_esc(description)} · Всего найдено: <b>{total:,}</b></p>'
+        f"{facets_html}"
+        f"{cards_html}"
+        f"{_render_pager(path, page, total_pages, extra_qs)}"
+    )
+    ld = [
+        {
+            "@context": "https://schema.org",
+            "@type": "WebSite",
+            "name": "Kino+",
+            "url": base_url.rstrip("/") + "/",
+            "potentialAction": {
+                "@type": "SearchAction",
+                "target": base_url.rstrip("/") + "/search?q={search_term_string}",
+                "query-input": "required name=search_term_string",
+            },
+        }
+    ]
+    return _render_shell(
+        title=title_full,
+        description=description,
+        canonical=canonical,
+        body_html=body,
+        active_nav=active_nav,
+        query=query,
+        robots="noindex, follow" if noindex else "index, follow, max-image-preview:large",
+        json_ld=ld,
+    )
+
+
+def _find_similar_items(target: dict[str, Any], all_items: list[dict[str, Any]], limit: int = 10) -> list[dict[str, Any]]:
+    t_bid = str(target.get("bot_id") or "")
+    t_type = str(target.get("type") or "")
+    t_genres = {str(g).strip().lower() for g in (target.get("genres") or []) if g}
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for it in all_items:
+        bid = str(it.get("bot_id") or "")
+        if not bid or bid == t_bid:
+            continue
+        score = 0
+        if str(it.get("type") or "") == t_type:
+            score += 2
+        if t_genres:
+            overlap = sum(1 for g in (it.get("genres") or []) if str(g).strip().lower() in t_genres)
+            score += overlap * 3
+        if score > 0:
+            scored.append((score, it))
+    scored.sort(key=lambda x: (-x[0], -(int(x[1].get("year") or 0))))
+    return [it for _, it in scored[:limit]]
+
+
+def render_detail_page(
+    *,
+    base_url: str,
+    item: dict[str, Any],
+    all_items: list[dict[str, Any]],
+    season_num: int | None = None,
+    episode_num: int | None = None,
+) -> str:
+    title = str(item.get("title") or "Без названия").strip()
+    orig_title = str(item.get("original_title") or "").strip()
+    year = item.get("year")
+    t_lbl = _item_type_label(item)
+    t_lower = t_lbl.lower()
+    poster = _safe_url(item.get("poster"))
+    backdrop = _safe_url(item.get("backdrop")) or poster
+    desc = str(item.get("description") or "").strip()
+    genres = [str(g).strip() for g in (item.get("genres") or []) if str(g).strip()]
+    countries = [str(c).strip() for c in (item.get("countries") or []) if str(c).strip()]
+    director = str(item.get("director") or "").strip()
+    runtime = item.get("runtime")
+    r_kp = item.get("rating_kp")
+    r_imdb = item.get("rating_imdb")
+
+    seasons = item.get("seasons") or []
+    is_serial = t_lbl in ("Сериал", "Аниме") or len(seasons) > 1 or sum(len(s.get("episodes") or []) for s in seasons) > 1
+    active_season_num = int(season_num) if (season_num and int(season_num) > 0) else int((seasons[0].get("season") if seasons else 1) or 1)
+    active_season_obj = next((s for s in seasons if int(s.get("season") or 1) == active_season_num), seasons[0] if seasons else None)
+    cur_eps = (active_season_obj.get("episodes") or []) if isinstance(active_season_obj, dict) else []
+    active_ep_num = int(episode_num) if (episode_num and int(episode_num) > 0) else int((cur_eps[0].get("number") if cur_eps else 1) or 1)
+    active_ep_obj = next((e for e in cur_eps if int(e.get("number") or 1) == active_ep_num), cur_eps[0] if cur_eps else None)
+
+    is_ext_only = _is_ext_only(item)
+    has_alt = _has_alt_player(item)
+    p1_url = "" if is_ext_only else _safe_url((active_ep_obj or {}).get("url"), allow_relative=True)
+    initial_mode = "p2" if (is_ext_only or (not p1_url and has_alt)) else "p1"
+
+    sec_path = "/series" if t_lbl == "Сериал" else ("/anime" if t_lbl == "Аниме" else "/movies")
+    sec_name = "Сериалы" if t_lbl == "Сериал" else ("Аниме" if t_lbl == "Аниме" else "Фильмы")
+    yr_str = f" ({year})" if year else ""
+    canonical = base_url.rstrip("/") + _item_url(item, active_season_num if season_num else None)
+
+    if season_num:
+        seo_title = f"{title} {int(season_num)} сезон{yr_str} смотреть онлайн — Kino+"
+        h1_text = f"{title} — {int(season_num)} сезон{yr_str} смотреть онлайн"
+    else:
+        seo_title = f"{title}{yr_str} смотреть онлайн бесплатно — Kino+"
+        h1_text = f"{title}{yr_str} смотреть онлайн"
+
+    seo_desc = desc or f"{title}{yr_str} — смотреть {t_lower} онлайн в хорошем качестве на Kino+."
+
+    rows_html: list[str] = []
+    if year:
+        rows_html.append(f'<tr><th>Год</th><td><a href="/year/{int(year)}">{int(year)}</a></td></tr>')
+    rows_html.append(f'<tr><th>Раздел</th><td><a href="{sec_path}">{_esc(sec_name)}</a></td></tr>')
+    if countries:
+        rows_html.append(f'<tr><th>Страна</th><td>{_esc(", ".join(countries))}</td></tr>')
+    if genres:
+        g_links = ", ".join(
+            f'<a href="/genre/{_esc(slugify_genre(g))}">{_esc(g)}</a>' for g in genres if slugify_genre(g)
+        )
+        rows_html.append(f'<tr><th>Жанр</th><td>{g_links}</td></tr>')
+    ratings_parts = []
+    if r_kp:
+        ratings_parts.append(f"КП {r_kp}")
+    if r_imdb:
+        ratings_parts.append(f"IMDb {r_imdb}")
+    if ratings_parts:
+        rows_html.append(f'<tr><th>Рейтинг</th><td>{_esc(" / ".join(ratings_parts))}</td></tr>')
+    if runtime:
+        rows_html.append(f'<tr><th>Время</th><td>{int(runtime)} мин</td></tr>')
+    if director:
+        rows_html.append(f'<tr><th>Режиссёр</th><td>{_esc(director)}</td></tr>')
+
+    poster_html = (
+        f'<img src="{_esc(poster)}" alt="{_esc(title)}" referrerpolicy="no-referrer" />'
+        if poster
+        else ""
+    )
+
+    # Compact inline player data (zero secrets, neutral naming!)
+    alt_data = item.get("alt_player") if isinstance(item.get("alt_player"), dict) else None
+    player_cfg = {
+        "botId": str(item.get("bot_id") or ""),
+        "kpId": item.get("kp_id"),
+        "imdbId": item.get("imdb_id") or "",
+        "isSerial": bool(is_serial),
+        "isExtOnly": bool(is_ext_only),
+        "initialMode": initial_mode,
+        "p1Url": p1_url,
+        "season": active_season_num,
+        "episode": active_ep_num,
+        "poster": backdrop,
+        "alt": {
+            "publisher_id": str(alt_data.get("publisher_id") or "") if alt_data else "",
+            "data_type": str(alt_data.get("data_type") or "") if alt_data else "",
+            "data_id": str(alt_data.get("data_id") or "") if alt_data else "",
+            "embed_type": str(alt_data.get("embed_type") or "") if alt_data else "",
+            "embed_id": str(alt_data.get("embed_id") or "") if alt_data else "",
+            "iframe_url": _safe_url(alt_data.get("iframe_url")) if alt_data else "",
+        } if alt_data else None,
+        "nativeSeasons": [
+            {
+                "season": int(s.get("season") or 1),
+                "episodes": [
+                    {
+                        "number": int(e.get("number") or 1),
+                        "url": "" if is_ext_only else _safe_url(e.get("url"), allow_relative=True),
+                    }
+                    for e in (s.get("episodes") or [])
+                ],
+            }
+            for s in seasons
+        ] if not is_ext_only else [],
+    }
+    cfg_json = (
+        json.dumps(player_cfg, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
+
+    switcher_html = ""
+    if not is_ext_only and p1_url and has_alt:
+        switcher_html = (
+            f'<button type="button" class="p-btn{" active" if initial_mode == "p1" else ""}" id="btnP1">Плеер 1</button>'
+            f'<button type="button" class="p-btn{" active" if initial_mode == "p2" else ""}" id="btnP2">Плеер 2</button>'
+        )
+
+    eps_html = ""
+    if not is_ext_only and (len(seasons) > 1 or len(cur_eps) > 1):
+        rows_ep = ""
+        if len(seasons) > 1:
+            s_links = "".join(
+                f'<a class="ep-link{" active" if int(s.get("season") or 1) == active_season_num else ""}" '
+                f'href="{_esc(_item_url(item, int(s.get("season") or 1)))}">Сезон {int(s.get("season") or 1)}</a>'
+                for s in seasons
+            )
+            rows_ep += f'<div class="eps-row"><span class="eps-label">Сезоны:</span>{s_links}</div>'
+        if cur_eps:
+            e_links = "".join(
+                f'<a class="ep-link{" active" if int(e.get("number") or 1) == active_ep_num else ""}" '
+                f'href="{_esc(_item_url(item, active_season_num) + "?ep=" + str(int(e.get("number") or 1)))}" '
+                f'data-ep="{int(e.get("number") or 1)}">{int(e.get("number") or 1)}</a>'
+                for e in cur_eps
+            )
+            rows_ep += f'<div class="eps-row"><span class="eps-label">Серии:</span>{e_links}</div>'
+        eps_html = f'<div class="eps-box" id="epsBox">{rows_ep}</div>'
+    elif is_serial:
+        eps_html = '<div class="eps-box" id="epsBox" style="display:none"></div>'
+
+    sim_items = _find_similar_items(item, all_items, limit=10)
+    sim_html = ""
+    if sim_items:
+        sim_html = (
+            '<h2>Похожие</h2><div class="grid">'
+            + "".join(_render_card(s) for s in sim_items)
+            + "</div>"
+        )
+
+    schema_obj: dict[str, Any] = {
+        "@context": "https://schema.org",
+        "@type": "TVSeries" if is_serial else "Movie",
+        "name": title,
+        "url": canonical,
+    }
+    if orig_title:
+        schema_obj["alternateName"] = orig_title
+    if poster:
+        schema_obj["image"] = poster
+    if desc:
+        schema_obj["description"] = _truncate(desc, 300)
+    if year:
+        schema_obj["datePublished"] = str(int(year))
+    if genres:
+        schema_obj["genre"] = genres
+    if r_kp:
+        schema_obj["aggregateRating"] = {
+            "@type": "AggregateRating",
+            "ratingValue": str(r_kp),
+            "bestRating": "10",
+            "worstRating": "1",
+        }
+    crumbs_ld = {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Главная", "item": base_url.rstrip("/") + "/"},
+            {"@type": "ListItem", "position": 2, "name": sec_name, "item": base_url.rstrip("/") + sec_path},
+            {"@type": "ListItem", "position": 3, "name": title, "item": canonical},
+        ],
+    }
+
+    inline_js = f"""
+<script>
+(function(){{
+  var CFG = {cfg_json};
+  var box = document.getElementById("playerBox");
+  var btn1 = document.getElementById("btnP1");
+  var btn2 = document.getElementById("btnP2");
+  var voWrap = document.getElementById("voWrap");
+  var voSel = document.getElementById("voSel");
+  var epsBox = document.getElementById("epsBox");
+  var mode = CFG.initialMode;
+  var curS = CFG.season || 1;
+  var curE = CFG.episode || 1;
+  var curVo = "";
+  try {{ curVo = localStorage.getItem("kino_ext_vo_" + CFG.botId) || ""; }} catch(e){{}}
+  if (!/^[a-zA-Z0-9_-]{{1,32}}$/.test(curVo)) curVo = "";
+  var extSeasons = [];
+  var extVoList = [];
+  var hlsInst = null;
+  var sdkLoaded = false;
+
+  function cleanBox(){{
+    if (hlsInst) {{ try {{ hlsInst.destroy(); }} catch(e){{}} hlsInst = null; }}
+    box.innerHTML = "";
+  }}
+  function loadHls(cb){{
+    if (window.Hls) return cb();
+    var s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js";
+    s.onload = cb;
+    document.head.appendChild(s);
+  }}
+  function mountP1(url){{
+    cleanBox();
+    if (!url) {{ box.innerHTML = '<div class="player-msg">Видеопоток недоступен</div>'; return; }}
+    var v = document.createElement("video");
+    v.controls = true; v.playsInline = true; v.preload = "metadata";
+    if (CFG.poster) v.poster = CFG.poster;
+    box.appendChild(v);
+    if (/\\.m3u8($|\\?)/i.test(url) && !v.canPlayType("application/vnd.apple.mpegurl")) {{
+      loadHls(function(){{
+        if (window.Hls && window.Hls.isSupported()) {{
+          hlsInst = new window.Hls();
+          hlsInst.loadSource(url);
+          hlsInst.attachMedia(v);
+        }} else {{ v.src = url; }}
+      }});
+    }} else {{ v.src = url; }}
+  }}
+  function scanSdk(){{
+    try {{
+      if (window.rendexSDK && typeof window.rendexSDK.init === "function") {{ window.rendexSDK.init(); return; }}
+    }} catch(e){{}}
+    document.querySelectorAll('script[data-ext-s="1"]').forEach(function(el){{ el.remove(); }});
+    var sc = document.createElement("script");
+    sc.src = "https://graphicslab.io/sdk/v2/rendex-sdk.min.js";
+    sc.async = true; sc.dataset.extS = "1";
+    sc.onerror = function(){{
+      var sc2 = document.createElement("script");
+      sc2.src = "https://alt.graphicslab.io/sdk/v2/rendex-sdk.min.js";
+      sc2.async = true; sc2.dataset.extS = "1";
+      document.head.appendChild(sc2);
+    }};
+    document.head.appendChild(sc);
+  }}
+  function mountP2(afterResolve){{
+    cleanBox();
+    var a = CFG.alt;
+    if (!a) {{ box.innerHTML = '<div class="player-msg">Плеер недоступен</div>'; return; }}
+    var hasExact = Boolean(a.iframe_url || (a.embed_type && a.embed_id));
+    if (!hasExact && !afterResolve && (CFG.kpId || CFG.imdbId)) {{
+      box.innerHTML = '<div class="player-msg">Загрузка...</div>';
+      var q = new URLSearchParams();
+      if (CFG.kpId) q.set("kp_id", String(CFG.kpId));
+      if (CFG.imdbId) q.set("imdb_id", CFG.imdbId);
+      fetch("/api/ext/resolve?" + q.toString()).then(function(r){{ return r.ok ? r.json() : null; }}).then(function(d){{
+        if (d && d.found && d.alt_player) CFG.alt = d.alt_player;
+        if (mode === "p2") mountP2(true);
+      }}).catch(function(){{ if (mode === "p2") mountP2(true); }});
+      return;
+    }}
+    if (a.iframe_url && /^https:\\/\\//i.test(a.iframe_url)) {{
+      var f = document.createElement("iframe");
+      f.src = a.iframe_url;
+      f.setAttribute("allow", "autoplay; fullscreen; encrypted-media; picture-in-picture");
+      f.setAttribute("allowfullscreen", "true");
+      f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+      box.appendChild(f);
+      return;
+    }}
+    var dt = a.embed_type || a.data_type || "";
+    var di = a.embed_id || a.data_id || "";
+    var ins = document.createElement("ins");
+    ins.setAttribute("data-publisher-id", String(a.publisher_id || "").replace(/\\D/g, ""));
+    ins.setAttribute("data-type", dt);
+    ins.setAttribute("data-id", di);
+    ins.setAttribute("data-design", "5");
+    ins.setAttribute("data-color1", "#c2255c");
+    ins.setAttribute("data-width", "100%");
+    ins.setAttribute("data-height", "100%");
+    if (!CFG.isSerial || extSeasons.length > 0 || CFG.nativeSeasons.length > 0) ins.setAttribute("data-hideplaylist", "1");
+    if (CFG.isSerial) {{
+      ins.setAttribute("data-season", String(curS));
+      ins.setAttribute("data-episodes", String(curE));
+    }}
+    if (curVo) ins.setAttribute("data-voiceover", curVo);
+    if (CFG.poster) ins.setAttribute("data-poster", CFG.poster);
+    box.appendChild(ins);
+    if (!sdkLoaded) {{ sdkLoaded = true; }}
+    scanSdk();
+    setTimeout(function(){{ if (mode === "p2" && !box.querySelector("iframe")) scanSdk(); }}, 900);
+  }}
+  function renderExtEpisodes(){{
+    if (!epsBox || !extSeasons.length || mode !== "p2") return;
+    epsBox.style.display = "block";
+    var html = "";
+    if (extSeasons.length > 1) {{
+      html += '<div class="eps-row"><span class="eps-label">Сезоны:</span>';
+      extSeasons.forEach(function(s){{
+        html += '<button type="button" class="ep-link' + (Number(s.season) === Number(curS) ? " active" : "") + '" data-xs="' + s.season + '">Сезон ' + s.season + '</button>';
+      }});
+      html += '</div>';
+    }}
+    var so = extSeasons.find(function(s){{ return Number(s.season) === Number(curS); }}) || extSeasons[0];
+    curS = Number(so.season) || 1;
+    var eps = so.episodes || [];
+    if (eps.length && eps.indexOf(curE) === -1) curE = Number(eps[0]) || 1;
+    html += '<div class="eps-row"><span class="eps-label">Серии:</span>';
+    eps.forEach(function(e){{
+      html += '<button type="button" class="ep-link' + (Number(e) === Number(curE) ? " active" : "") + '" data-xe="' + e + '">' + e + '</button>';
+    }});
+    html += '</div>';
+    epsBox.innerHTML = html;
+    epsBox.querySelectorAll("[data-xs]").forEach(function(b){{
+      b.onclick = function(){{ curS = Number(b.getAttribute("data-xs")) || 1; curE = 1; renderExtEpisodes(); mountP2(true); }};
+    }});
+    epsBox.querySelectorAll("[data-xe]").forEach(function(b){{
+      b.onclick = function(){{ curE = Number(b.getAttribute("data-xe")) || 1; renderExtEpisodes(); mountP2(true); }};
+    }});
+  }}
+  function renderVo(){{
+    if (!voWrap || !voSel) return;
+    if (mode !== "p2" || !extVoList.length) {{ voWrap.style.display = "none"; return; }}
+    voSel.innerHTML = '<option value="">Озвучка: авто</option>';
+    extVoList.forEach(function(v){{
+      var o = document.createElement("option");
+      o.value = v.id; o.textContent = v.name;
+      if (String(v.id) === curVo) o.selected = true;
+      voSel.appendChild(o);
+    }});
+    voSel.onchange = function(){{
+      curVo = voSel.value || "";
+      try {{ if (curVo) localStorage.setItem("kino_ext_vo_" + CFG.botId, curVo); else localStorage.removeItem("kino_ext_vo_" + CFG.botId); }} catch(e){{}}
+      mountP2(true);
+    }};
+    voWrap.style.display = "inline-flex";
+  }}
+  function fetchMeta(){{
+    if (extVoList.length || extSeasons.length || (!CFG.kpId && !CFG.imdbId)) return;
+    var q = new URLSearchParams();
+    if (CFG.kpId) q.set("kp_id", String(CFG.kpId));
+    if (CFG.imdbId) q.set("imdb_id", CFG.imdbId);
+    if (CFG.isSerial) q.set("media_type", "serial");
+    fetch("/api/ext/meta?" + q.toString()).then(function(r){{ return r.ok ? r.json() : null; }}).then(function(d){{
+      if (!d) return;
+      if (Array.isArray(d.seasons) && d.seasons.length) extSeasons = d.seasons;
+      if (Array.isArray(d.voiceovers) && d.voiceovers.length) extVoList = d.voiceovers;
+      renderVo();
+      if (extSeasons.length && mode === "p2") {{ renderExtEpisodes(); mountP2(true); }}
+    }}).catch(function(){{}});
+  }}
+  function setMode(next){{
+    mode = next;
+    if (btn1) btn1.classList.toggle("active", mode === "p1");
+    if (btn2) btn2.classList.toggle("active", mode === "p2");
+    renderVo();
+    if (mode === "p2") {{ fetchMeta(); mountP2(false); }}
+    else {{ mountP1(CFG.p1Url); }}
+  }}
+  if (btn1) btn1.onclick = function(){{ setMode("p1"); }};
+  if (btn2) btn2.onclick = function(){{ setMode("p2"); }};
+  setMode(mode);
+}})();
+</script>"""
+
+    body = f"""
+<nav class="crumbs" aria-label="Хлебные крошки">
+  <a href="/">Главная</a> → <a href="{sec_path}">{_esc(sec_name)}</a> → <span>{_esc(title)}</span>
+</nav>
+<div class="detail-head">
+  <div class="detail-poster">{poster_html}</div>
+  <div class="detail-info">
+    <h1>{_esc(h1_text)}</h1>
+    {f'<div class="orig">{_esc(orig_title)}</div>' if orig_title else ''}
+    <table class="meta">{"".join(rows_html)}</table>
+    {f'<p class="desc">{_esc(desc)}</p>' if desc else ''}
+  </div>
+</div>
+<div class="player-box" id="playerBox"><div class="player-msg">Загрузка плеера...</div></div>
+<div class="p-bar">
+  {switcher_html}
+  <span id="voWrap" style="display:none;align-items:center;gap:6px"><select class="vo-sel" id="voSel" aria-label="Выбор озвучки"></select></span>
+</div>
+{eps_html}
+{sim_html}
+{inline_js}"""
+
+    return _render_shell(
+        title=seo_title,
+        description=seo_desc,
+        canonical=canonical,
+        body_html=body,
+        active_nav="series" if t_lbl == "Сериал" else ("anime" if t_lbl == "Аниме" else "movies"),
+        og_type="video.tv_show" if is_serial else "video.movie",
+        og_image=poster,
+        json_ld=[schema_obj, crumbs_ld],
+    )
