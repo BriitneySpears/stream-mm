@@ -134,74 +134,93 @@ def _dedupe_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+_BRAND_LOGO_URL = "https://i.postimg.cc/6pq1Zc7t/image-997d2509-Photoroom.png"
+
 _CSS = """
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:#f2f2ee;color:#141414;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
-a{color:#0f47a1;text-decoration:underline;text-underline-offset:2px}
-a:visited{color:#5a2d82}
-a:hover{color:#c2255c}
-.wrap{max-width:1040px;margin:0 auto;background:#fff;border-left:1px solid #d4d4cc;border-right:1px solid #d4d4cc;min-height:100vh}
-.hdr{padding:12px 16px;border-bottom:2px solid #222;background:#fafaf7}
-.hdr-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.logo{font:700 22px/1 Georgia,"Times New Roman",serif;color:#111;text-decoration:none;letter-spacing:-0.02em}
-.logo:visited{color:#111}
-.logo span{color:#c2255c}
-.nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px}
-.nav a.active{font-weight:700;color:#c2255c;text-decoration:none}
-.old-link{color:#666!important;font-size:12px;margin-left:auto}
+html,body{margin:0;padding:0;background:#0a0a0d;color:#ececf0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color-scheme:dark}
+a{color:#78adff;text-decoration:underline;text-underline-offset:2px}
+a:visited{color:#b694ff}
+a:hover{color:#ee5087}
+.wrap{max-width:1040px;margin:0 auto;background:#111115;border-left:1px solid #24242c;border-right:1px solid #24242c;min-height:100vh}
+.hdr{padding:12px 16px;border-bottom:1px solid #2a2a33;background:#16161b}
+.hdr-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.logo{display:inline-flex;align-items:center;text-decoration:none;flex:none}
+.logo img{height:28px;width:auto;max-width:150px;object-fit:contain;display:block}
+.logo-fallback{font:700 21px/1 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:-0.02em}
+.logo-fallback span{color:#ee5087}
+.nav{display:flex;align-items:center;gap:13px;flex-wrap:wrap;font-size:13px}
+.nav a{color:#c9c9d4;text-decoration:none}
+.nav a:visited{color:#c9c9d4}
+.nav a:hover{color:#fff;text-decoration:underline}
+.nav a.active{font-weight:700;color:#ee5087}
+.old-link{color:#8a8a98!important;font-size:12px;margin-left:auto;text-decoration:underline!important}
 .search{display:flex;gap:6px;margin-top:10px}
-.search input{flex:1;min-width:0;padding:6px 9px;font:14px/1.3 inherit;border:1px solid #999;background:#fff;color:#111}
-.search button{padding:6px 14px;font:600 13px/1.3 inherit;background:#222;color:#fff;border:1px solid #222;cursor:pointer}
-.search button:hover{background:#c2255c;border-color:#c2255c}
-.main{padding:14px 16px 24px}
-h1{margin:0 0 8px;font-size:20px;line-height:1.25;color:#111}
-h2{margin:18px 0 8px;font-size:15px;line-height:1.3;padding-bottom:4px;border-bottom:1px solid #ddd;color:#111}
-.sub{margin:0 0 12px;color:#555;font-size:13px}
-.crumbs{font-size:12px;color:#666;margin:0 0 10px}
-.crumbs a{color:#444}
-.facets{margin:10px 0 14px;padding:8px 10px;background:#f7f7f3;border:1px solid #dcdcd4;font-size:12px;line-height:1.7}
-.facets b{color:#222;margin-right:6px}
-.facets a{margin-right:8px;white-space:nowrap}
-.facets a.active{font-weight:700;color:#c2255c;text-decoration:none}
-.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px 12px;margin-top:10px}
+.search input{flex:1;min-width:0;padding:7px 10px;font:14px/1.3 inherit;border:1px solid #343440;background:#0c0c10;color:#f2f2f5}
+.search input::placeholder{color:#787886}
+.search input:focus{outline:none;border-color:#ee5087}
+.search button{padding:7px 16px;font:600 13px/1.3 inherit;background:#ee5087;color:#fff;border:1px solid #ee5087;cursor:pointer}
+.search button:hover{background:#d93f76;border-color:#d93f76}
+.main{padding:14px 16px 26px}
+h1{margin:0 0 8px;font-size:20px;line-height:1.25;color:#fff}
+.detail-h1-logo{margin:0 0 8px;line-height:1}
+.detail-logo{display:block;max-height:76px;max-width:min(340px,100%);width:auto;height:auto;object-fit:contain;object-position:left center}
+h2{margin:20px 0 10px;font-size:15px;line-height:1.3;padding-bottom:5px;border-bottom:1px solid #282832;color:#fff}
+.sub{margin:0 0 12px;color:#9b9ba8;font-size:13px}
+.crumbs{font-size:12px;color:#8e8e9b;margin:0 0 12px}
+.crumbs a{color:#b0b0bc}
+.facets{margin:10px 0 14px;padding:9px 11px;background:#16161c;border:1px solid #262630;font-size:12px;line-height:1.8}
+.facets b{color:#ececf2;margin-right:6px}
+.facets a{margin-right:9px;white-space:nowrap;color:#8bb9ff}
+.facets a:visited{color:#a896e8}
+.facets a.active{font-weight:700;color:#ee5087;text-decoration:none}
+.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:15px 12px;margin-top:10px}
 .card{display:flex;flex-direction:column;font-size:13px}
-.card-poster{display:block;aspect-ratio:2/3;background:#e6e6df;border:1px solid #ccc;overflow:hidden;text-decoration:none;position:relative}
+.card-poster{display:block;aspect-ratio:2/3;background:#1a1a22;border:1px solid #2b2b36;overflow:hidden;text-decoration:none;position:relative}
+.card-poster:hover{border-color:#ee5087}
 .card-poster img{width:100%;height:100%;object-fit:cover;display:block}
-.card-poster .no-img{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;color:#666;font-size:12px}
-.card-title{margin:5px 0 2px;font-weight:600;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.card-meta{font-size:11.5px;color:#555;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:18px 0 6px;padding-top:12px;border-top:1px solid #ddd;font-size:13px}
-.pager a,.pager span{display:inline-block;padding:3px 8px;border:1px solid #ccc;text-decoration:none;background:#fafaf7}
-.pager span.cur{background:#222;color:#fff;border-color:#222;font-weight:700}
-.detail-head{display:flex;gap:16px;align-items:flex-start;margin:10px 0 14px}
-.detail-poster{flex:0 0 190px;aspect-ratio:2/3;background:#e6e6df;border:1px solid #bbb;overflow:hidden}
+.card-poster .no-img{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;color:#9b9ba8;font-size:12px;overflow-wrap:anywhere;word-break:break-word;overflow:hidden}
+.card-title{margin:6px 0 2px;font-weight:600;line-height:1.25;color:#ececf2;text-decoration:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card-title:visited{color:#cfcfdb}
+.card-title:hover{color:#ee5087;text-decoration:underline}
+.card-meta{font-size:11.5px;color:#8e8e9b;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:20px 0 6px;padding-top:12px;border-top:1px solid #262630;font-size:13px}
+.pager a,.pager span{display:inline-block;padding:4px 9px;border:1px solid #30303b;text-decoration:none;background:#16161c;color:#d6d6e0}
+.pager a:hover{border-color:#ee5087;color:#fff}
+.pager span.cur{background:#ee5087;color:#fff;border-color:#ee5087;font-weight:700}
+.detail-head{display:flex;gap:18px;align-items:flex-start;margin:10px 0 14px}
+.detail-poster{flex:0 0 190px;aspect-ratio:2/3;background:#1a1a22;border:1px solid #2d2d38;overflow:hidden}
 .detail-poster img{width:100%;height:100%;object-fit:cover;display:block}
 .detail-info{flex:1;min-width:0}
-.orig{color:#666;font-size:13px;margin:-4px 0 8px}
+.orig{color:#9696a4;font-size:13px;margin:-2px 0 9px}
 table.meta{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 10px}
-table.meta th{text-align:left;width:115px;padding:3px 8px 3px 0;color:#555;font-weight:600;vertical-align:top;border-bottom:1px dotted #ddd}
-table.meta td{padding:3px 0;border-bottom:1px dotted #ddd;color:#111}
-.desc{margin:10px 0 0;font-size:14px;line-height:1.5;color:#222}
-.player-box{margin:14px 0 10px;background:#000;border:1px solid #222;aspect-ratio:16/9;position:relative;overflow:hidden}
+table.meta th{text-align:left;width:115px;padding:4px 8px 4px 0;color:#8e8e9c;font-weight:600;vertical-align:top;border-bottom:1px dotted #2c2c37}
+table.meta td{padding:4px 0;border-bottom:1px dotted #2c2c37;color:#e8e8ee}
+.desc{margin:10px 0 0;font-size:14px;line-height:1.55;color:#d5d5df}
+.player-box{margin:14px 0 10px;background:#000;border:1px solid #2d2d38;aspect-ratio:16/9;position:relative;overflow:hidden}
 .player-box video,.player-box iframe,.player-box ins{width:100%;height:100%;display:block;border:0}
-.player-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#ccc;font-size:13px;padding:12px;text-align:center}
+.player-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9b9ba8;font-size:13px;padding:12px;text-align:center}
 .p-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px;font-size:13px}
-.p-btn{padding:4px 11px;font:600 12.5px/1.2 inherit;border:1px solid #888;background:#f4f4ee;color:#111;cursor:pointer;text-decoration:none}
-.p-btn:hover{border-color:#c2255c;color:#c2255c}
-.p-btn.active{background:#c2255c;border-color:#c2255c;color:#fff}
-.vo-sel{padding:4px 6px;font:12.5px/1.2 inherit;border:1px solid #888;background:#fff;color:#111;max-width:210px}
-.eps-box{margin:10px 0 14px;padding:8px 10px;background:#f7f7f3;border:1px solid #dcdcd4}
+.p-btn{padding:5px 12px;font:600 12.5px/1.2 inherit;border:1px solid #363643;background:#1a1a22;color:#d9d9e3;cursor:pointer;text-decoration:none}
+.p-btn:hover{border-color:#ee5087;color:#fff}
+.p-btn.active{background:#ee5087;border-color:#ee5087;color:#fff}
+.vo-sel{padding:5px 8px;font:12.5px/1.2 inherit;border:1px solid #363643;background:#1a1a22;color:#ececf2;max-width:220px}
+.vo-sel option{background:#16161d;color:#fff}
+.eps-box{margin:10px 0 14px;padding:9px 11px;background:#16161c;border:1px solid #262630}
 .eps-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px}
 .eps-row:first-child{margin-top:0}
-.eps-label{font-size:12px;font-weight:700;color:#444;margin-right:4px}
-.ep-link{display:inline-block;padding:2px 8px;border:1px solid #bbb;background:#fff;color:#0f47a1;text-decoration:none;font-size:12.5px}
-.ep-link.active{background:#222;color:#fff;border-color:#222;font-weight:700}
-.ftr{padding:12px 16px;border-top:1px solid #d4d4cc;background:#fafaf7;font-size:12px;color:#555;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.eps-label{font-size:12px;font-weight:700;color:#9e9eab;margin-right:4px}
+.ep-link{display:inline-block;padding:3px 9px;border:1px solid #333340;background:#1d1d26;color:#d8d8e4;text-decoration:none;font-size:12.5px;cursor:pointer}
+.ep-link:hover{border-color:#ee5087;color:#fff}
+.ep-link.active{background:#ee5087;color:#fff;border-color:#ee5087;font-weight:700}
+.ftr{padding:12px 16px;border-top:1px solid #24242c;background:#16161b;font-size:12px;color:#8a8a98;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.ftr a{color:#a8a8b6}
 @media(max-width:860px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:620px){
 .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
 .detail-head{flex-direction:column}
 .detail-poster{width:150px;flex:none}
+.detail-logo{max-height:58px}
 .hdr{padding:10px 12px}.main{padding:12px}.ftr{padding:10px 12px}
 }
 """
@@ -239,6 +258,11 @@ def _render_shell(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="theme-color" content="#0a0a0d" />
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+<link rel="shortcut icon" href="/favicon.ico" />
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 <title>{_esc(title)}</title>
 <meta name="description" content="{_esc(_truncate(description, 158))}" />
 <meta name="robots" content="{_esc(robots)}" />
@@ -255,7 +279,9 @@ def _render_shell(
 <div class="wrap">
 <header class="hdr">
   <div class="hdr-top">
-    <a class="logo" href="/">Kino<span>+</span></a>
+    <a class="logo" href="/" aria-label="Kino+">
+      <img src="{_esc(_BRAND_LOGO_URL)}" alt="Kino+" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='inline'" /><span class="logo-fallback" style="display:none">Kino<span>+</span></span>
+    </a>
     <nav class="nav" aria-label="Разделы">
       <a href="/"{_nav_cls("home")}>Новинки</a>
       <a href="/movies"{_nav_cls("movies")}>Фильмы</a>
@@ -481,6 +507,7 @@ def render_detail_page(
     t_lower = t_lbl.lower()
     poster = _safe_url(item.get("poster"))
     backdrop = _safe_url(item.get("backdrop")) or poster
+    logo_url = _safe_url(item.get("logo"))
     desc = str(item.get("description") or "").strip()
     genres = [str(g).strip() for g in (item.get("genres") or []) if str(g).strip()]
     countries = [str(c).strip() for c in (item.get("countries") or []) if str(c).strip()]
@@ -551,6 +578,8 @@ def render_detail_page(
         "botId": str(item.get("bot_id") or ""),
         "kpId": item.get("kp_id"),
         "imdbId": item.get("imdb_id") or "",
+        "logo": logo_url,
+        "h1Text": h1_text,
         "isSerial": bool(is_serial),
         "isExtOnly": bool(is_ext_only),
         "initialMode": initial_mode,
@@ -836,11 +865,42 @@ def render_detail_page(
     if (mode === "p2") {{ fetchMeta(); mountP2(false); }}
     else {{ mountP1(CFG.p1Url); }}
   }}
-  if (btn1) btn1.onclick = function(){{ setMode("p1"); }};
+    if (btn1) btn1.onclick = function(){{ setMode("p1"); }};
   if (btn2) btn2.onclick = function(){{ setMode("p2"); }};
+  if (!CFG.logo && CFG.botId && !CFG.isExtOnly) {{
+    var qm = new URLSearchParams();
+    qm.set("bot_id", CFG.botId);
+    if (CFG.kpId) qm.set("kp_id", String(CFG.kpId));
+    if (CFG.imdbId) qm.set("imdb_id", CFG.imdbId);
+    fetch("/api/miniapp/tmdb?" + qm.toString()).then(function(r){{ return r.ok ? r.json() : null; }}).then(function(d){{
+      var lUrl = d && (d.logo || (d.meta && d.meta.logo));
+      var h1 = document.getElementById("detailTitleH1");
+      if (!h1 || !lUrl || !/^https:\\/\\//i.test(String(lUrl))) return;
+      var img = document.createElement("img");
+      img.className = "detail-logo";
+      img.src = String(lUrl);
+      img.alt = CFG.h1Text || "";
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.onerror = function(){{ h1.className = ""; h1.textContent = CFG.h1Text || ""; }};
+      h1.className = "detail-h1-logo";
+      h1.innerHTML = "";
+      h1.appendChild(img);
+    }}).catch(function(){{}});
+  }}
   setMode(mode);
 }})();
 </script>"""
+
+    if logo_url:
+        h1_block = (
+            f'<h1 id="detailTitleH1" class="detail-h1-logo">'
+            f'<img class="detail-logo" src="{_esc(logo_url)}" alt="{_esc(h1_text)}" '
+            f'referrerpolicy="no-referrer" loading="eager" '
+            f'onerror="var h=this.parentNode;h.className=\'\';h.textContent=this.alt" />'
+            f'</h1>'
+        )
+    else:
+        h1_block = f'<h1 id="detailTitleH1">{_esc(h1_text)}</h1>'
 
     body = f"""
 <nav class="crumbs" aria-label="Хлебные крошки">
@@ -849,7 +909,7 @@ def render_detail_page(
 <div class="detail-head">
   <div class="detail-poster">{poster_html}</div>
   <div class="detail-info">
-    <h1>{_esc(h1_text)}</h1>
+    {h1_block}
     {f'<div class="orig">{_esc(orig_title)}</div>' if orig_title else ''}
     <table class="meta">{"".join(rows_html)}</table>
     {f'<p class="desc">{_esc(desc)}</p>' if desc else ''}

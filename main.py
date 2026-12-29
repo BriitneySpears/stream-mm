@@ -2766,6 +2766,19 @@ def _build_site_catalog_items(
 
         stream_tok = build_stream_token(st, mid)
         raw_entry_title = str(entry.get("title") or "")
+        _t_up = raw_entry_title.upper()
+        _fn_low = str(entry.get("file_name") or "").lower()
+        if (
+            "KINOPLUS_METADATA_DUMP" in _t_up
+            or _SITE_CLOUD_STATE_MARKER in _t_up
+            or "KINOPLUS_INTRO" in _t_up
+            or _fn_low.endswith(".jsonl.gz")
+            or _fn_low.endswith(".csv.gz")
+            or "kinoplus_metadata_" in _fn_low
+            or ".jsonl.gz" in raw_entry_title.lower()
+            or ".csv.gz" in raw_entry_title.lower()
+        ):
+            continue
 
         if kp_val is not None:
             g_key = f"kp:{kp_val}"
@@ -3755,14 +3768,19 @@ async def _sync_single_storage_tail(storage: str, target_chat: int) -> int:
                         topics_changed = True
             if not msg.media:
                 continue
-            if _SITE_CLOUD_STATE_MARKER in (getattr(msg, "raw_text", None) or ""):
+            raw_txt_scan = getattr(msg, "raw_text", None) or ""
+            if _SITE_CLOUD_STATE_MARKER in raw_txt_scan:
                 if storage == "bin":
                     _SITE_CLOUD_META["cloud_msg_id"] = int(msg.id)
+                continue
+            if "KINOPLUS_METADATA_DUMP" in raw_txt_scan.upper():
                 continue
             if getattr(msg, "photo", None) and not getattr(msg, "document", None) and not getattr(msg, "video", None):
                 continue
             file_name, file_size, _ = get_file_info(msg)
             if not file_size:
+                continue
+            if str(file_name or "").lower().endswith((".jsonl.gz", ".csv.gz")) or "kinoplus_metadata_" in str(file_name or "").lower():
                 continue
             s_key = make_storage_key(storage, msg.id)
             if _maybe_recover_intro_from_msg(storage, msg):
@@ -3898,15 +3916,20 @@ async def _sync_single_storage_full(
                 continue
             if not msg.media:
                 continue
-            if _SITE_CLOUD_STATE_MARKER in (getattr(msg, "raw_text", None) or ""):
+            raw_txt_scan2 = getattr(msg, "raw_text", None) or ""
+            if _SITE_CLOUD_STATE_MARKER in raw_txt_scan2:
                 if storage == "bin":
                     _SITE_CLOUD_META["cloud_msg_id"] = int(msg.id)
+                continue
+            if "KINOPLUS_METADATA_DUMP" in raw_txt_scan2.upper():
                 continue
             if getattr(msg, "photo", None) and not getattr(msg, "document", None) and not getattr(msg, "video", None):
                 continue
 
             file_name, file_size, _ = get_file_info(msg)
             if not file_size:
+                continue
+            if str(file_name or "").lower().endswith((".jsonl.gz", ".csv.gz")) or "kinoplus_metadata_" in str(file_name or "").lower():
                 continue
 
             s_key = make_storage_key(storage, msg.id)
