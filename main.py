@@ -1987,6 +1987,423 @@ def _format_intro_status_html_and_buttons() -> tuple[str, list]:
     ]
     return text, buttons
 
+
+# ------------------------------------------------------------------------------
+# Player 1 Pre-Roll Video Ad Management (Anime & Own Videos ONLY — never Player 2)
+# ------------------------------------------------------------------------------
+AD_CONFIG_FILE = "ad_config.json"
+AD_MARKER = "[KINOPLUS_AD]"
+AD_TRIGGER_RE = re.compile(r"(?:^|\s)(?:#?ad|#?ads|#?реклама|#?преролл)(?:\s|$|[!.,:;])", re.IGNORECASE)
+AD_PENDING: dict[int, str] = {}
+AD_TARGETS = ("anime", "all_p1", "own")
+AD_TARGET_LABELS = {
+    "anime": "Только аниме",
+    "all_p1": "Аниме + свои видео",
+    "own": "Только свои видео",
+}
+AD_SKIP_PRESETS = (0, 3, 5, 8, 10, 15, 30)
+AD_COOLDOWN_PRESETS = (0, 15, 30, 60, 360)
+_AD_DIRTY_EVENTS = 0
+
+
+def _sanitize_ad_https_url(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s or len(s) > 1024:
+        return ""
+    if s.startswith("//"):
+        s = "https:" + s
+    try:
+        parsed = urlparse(s)
+    except Exception:
+        return ""
+    if parsed.scheme.lower() == "https" and parsed.netloc:
+        return s
+    return ""
+
+
+def _default_ad_config() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "storage": "",
+        "msg_id": 0,
+        "stream_id": "",
+        "external_url": "",
+        "size": "",
+        "duration": None,
+        "title": "",
+        "description": "",
+        "cta_text": "Перейти",
+        "link_url": "",
+        "skip_after": 5,
+        "target": "anime",
+        "cooldown_min": 0,
+        "views": 0,
+        "clicks": 0,
+        "skips": 0,
+        "updated_at": "",
+    }
+
+
+def load_ad_config() -> dict[str, Any]:
+    cfg = _default_ad_config()
+    try:
+        if os.path.exists(AD_CONFIG_FILE):
+            with open(AD_CONFIG_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                mid = int(raw.get("msg_id") or 0)
+                st = "forum" if raw.get("storage") == "forum" else ("bin" if mid > 0 else "")
+                ext_url = _sanitize_ad_https_url(raw.get("external_url"))
+                dur_raw = raw.get("duration")
+                skip_raw = raw.get("skip_after", 5)
+                try:
+                    skip_val = max(0, min(int(skip_raw), 60))
+                except Exception:
+                    skip_val = 5
+                cd_raw = raw.get("cooldown_min", 0)
+                try:
+                    cd_val = max(0, min(int(cd_raw), 10080))
+                except Exception:
+                    cd_val = 0
+                tgt = str(raw.get("target") or "anime").strip().lower()
+                if tgt not in AD_TARGETS:
+                    tgt = "anime"
+                has_video = mid > 0 or bool(ext_url)
+                cfg.update({
+                    "enabled": bool(raw.get("enabled", False)) and has_video,
+                    "storage": st,
+                    "msg_id": mid,
+                    "stream_id": str(raw.get("stream_id") or (build_stream_token(st, mid) if st and mid > 0 else "")),
+                    "external_url": ext_url,
+                    "size": str(raw.get("size") or ""),
+                    "duration": int(dur_raw) if isinstance(dur_raw, (int, float)) and dur_raw > 0 else None,
+                    "title": str(raw.get("title") or "")[:120],
+                    "description": str(raw.get("description") or "")[:200],
+                    "cta_text": (str(raw.get("cta_text") or "Перейти").strip() or "Перейти")[:32],
+                    "link_url": _sanitize_ad_https_url(raw.get("link_url")),
+                    "skip_after": skip_val,
+                    "target": tgt,
+                    "cooldown_min": cd_val,
+                    "views": max(0, int(raw.get("views") or 0)),
+                    "clicks": max(0, int(raw.get("clicks") or 0)),
+                    "skips": max(0, int(raw.get("skips") or 0)),
+                    "updated_at": str(raw.get("updated_at") or ""),
+                })
+    except Exception as e:
+        logger.warning(f"Failed to load {AD_CONFIG_FILE}: {e}")
+    return cfg
+
+
+def save_ad_config(cfg: dict[str, Any] | None = None, *, bump_catalog: bool = True) -> None:
+    global _catalog_version, _AD_DIRTY_EVENTS
+    if bump_catalog:
+        _catalog_version += 1
+        _LITE_INDEX_CACHE["key"] = None
+    _AD_DIRTY_EVENTS = 0
+    payload = cfg if cfg is not None else AD_CONFIG
+    try:
+        with open(AD_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        if bump_catalog:
+            _mark_site_cloud_dirty()
+    except Exception as e:
+        logger.warning(f"Failed to save {AD_CONFIG_FILE}: {e}")
+
+
+AD_CONFIG: dict[str, Any] = load_ad_config()
+
+
+def is_ad_storage_message(msg) -> bool:
+    if not msg:
+        return False
+    raw = (getattr(msg, "raw_text", None) or getattr(msg, "text", None) or "")
+    return AD_MARKER in raw
+
+
+def _build_ad_storage_caption(msg_id: int, *, storage: str = "bin", disabled: bool = False) -> str:
+    code_id = build_code_id(storage, msg_id)
+    stream_url = f"{FQDN}{build_stream_path(storage, msg_id)}"
+    lines: list[str] = []
+    if disabled:
+        lines.append(DISABLED_MARKER)
+        lines.append("")
+    lines.append("📣 <b>Kino+ Реклама (преролл)</b>")
+    lines.append("")
+    lines.append(AD_MARKER)
+    lines.append(f"🆔 <code>{html.escape(code_id)}</code>")
+    lines.append(f"🔗 <code>{html.escape(stream_url)}</code>")
+    return "\n".join(lines)
+
+
+def _register_ad_from_msg(storage: str, msg, *, enabled: bool = True) -> dict[str, Any]:
+    st = "forum" if (storage == "forum" and FORUM_GROUP) else "bin"
+    mid = int(msg.id)
+    s_key = make_storage_key(st, mid)
+    _, file_size, _ = get_file_info(msg)
+    duration = get_video_duration_seconds(msg)
+    if s_key in DISABLED_IDS:
+        DISABLED_IDS.discard(s_key)
+        save_disabled_ids(DISABLED_IDS)
+    _remove_key_from_movie_catalog(s_key)
+    AD_CONFIG.update({
+        "enabled": bool(enabled),
+        "storage": st,
+        "msg_id": mid,
+        "stream_id": build_stream_token(st, mid),
+        "external_url": "",
+        "size": human_readable_size(file_size) if file_size else "",
+        "duration": duration,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    })
+    save_ad_config(AD_CONFIG)
+    return dict(AD_CONFIG)
+
+
+def _maybe_recover_ad_from_msg(storage: str, msg) -> bool:
+    """Exclude [KINOPLUS_AD] from movie catalog and restore AD_CONFIG on fresh containers."""
+    if not is_ad_storage_message(msg):
+        return False
+    st = "forum" if (storage == "forum" and FORUM_GROUP) else "bin"
+    mid = int(msg.id)
+    s_key = make_storage_key(st, mid)
+    _remove_key_from_movie_catalog(s_key)
+    raw = getattr(msg, "raw_text", None) or ""
+    if DISABLED_MARKER in raw:
+        return True
+    cur_mid = int(AD_CONFIG.get("msg_id") or 0)
+    cur_st = AD_CONFIG.get("storage") or ""
+    if cur_mid <= 0 and not AD_CONFIG.get("external_url"):
+        _register_ad_from_msg(st, msg, enabled=False)
+    elif cur_st == st and mid > cur_mid:
+        _register_ad_from_msg(st, msg, enabled=bool(AD_CONFIG.get("enabled", False)))
+    return True
+
+
+def _parse_ad_caption_shortcuts(raw_caption: str) -> dict[str, Any]:
+    """Parse optional quick fields from upload caption: title, https link, skip seconds."""
+    cleaned = AD_TRIGGER_RE.sub(" ", str(raw_caption or "")).strip()
+    out: dict[str, Any] = {}
+    if not cleaned:
+        return out
+    url_match = re.search(r"https://[^\s]+", cleaned, re.IGNORECASE)
+    if url_match:
+        safe_u = _sanitize_ad_https_url(url_match.group(0))
+        if safe_u:
+            out["link_url"] = safe_u
+            cleaned = cleaned.replace(url_match.group(0), "").strip()
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    text_lines: list[str] = []
+    for ln in lines:
+        m_skip = re.fullmatch(r"(\d{1,2})\s*(?:с|s|сек|sec)?\.?", ln, re.IGNORECASE)
+        if m_skip and "skip_after" not in out:
+            out["skip_after"] = max(0, min(int(m_skip.group(1)), 60))
+        else:
+            text_lines.append(ln)
+    if text_lines:
+        out["title"] = text_lines[0][:120]
+    if len(text_lines) >= 2:
+        out["description"] = text_lines[1][:200]
+    return out
+
+
+async def _cleanup_previous_ad_message(skip_key: str = "") -> None:
+    old_mid = int(AD_CONFIG.get("msg_id") or 0)
+    old_st = AD_CONFIG.get("storage") or ""
+    if old_mid <= 0 or old_st not in ("bin", "forum"):
+        return
+    old_key = make_storage_key(old_st, old_mid)
+    if skip_key and old_key == skip_key:
+        return
+    target_chat = get_chat_for_storage(old_st)
+    try:
+        await bot.delete_messages(target_chat, [old_mid])
+        return
+    except Exception:
+        pass
+    try:
+        await bot.edit_message(
+            target_chat,
+            old_mid,
+            _build_ad_storage_caption(old_mid, storage=old_st, disabled=True),
+            parse_mode="html",
+            link_preview=False,
+        )
+    except Exception:
+        pass
+
+
+def _get_public_ad_payload() -> dict[str, Any] | None:
+    if not AD_CONFIG.get("enabled", False):
+        return None
+    ext_url = _sanitize_ad_https_url(AD_CONFIG.get("external_url"))
+    mid = int(AD_CONFIG.get("msg_id") or 0)
+    st = str(AD_CONFIG.get("storage") or "")
+    video_url = ""
+    video_path = ""
+    if ext_url:
+        video_url = ext_url
+    elif mid > 0 and st in ("bin", "forum") and (st != "forum" or FORUM_GROUP):
+        s_key = make_storage_key(st, mid)
+        if s_key in DISABLED_IDS:
+            return None
+        video_path = build_stream_path(st, mid)
+        video_url = f"{FQDN}{video_path}" if FQDN else video_path
+    else:
+        return None
+    tgt = str(AD_CONFIG.get("target") or "anime")
+    if tgt not in AD_TARGETS:
+        tgt = "anime"
+    return {
+        "enabled": True,
+        "url": video_url,
+        "path": video_path,
+        "title": str(AD_CONFIG.get("title") or "").strip(),
+        "description": str(AD_CONFIG.get("description") or "").strip(),
+        "cta_text": (str(AD_CONFIG.get("cta_text") or "Перейти").strip() or "Перейти"),
+        "link_url": _sanitize_ad_https_url(AD_CONFIG.get("link_url")),
+        "skip_after": max(0, min(int(AD_CONFIG.get("skip_after") or 0), 60)),
+        "target": tgt,
+        "cooldown_min": max(0, min(int(AD_CONFIG.get("cooldown_min") or 0), 10080)),
+        "duration": AD_CONFIG.get("duration"),
+        "updated_at": str(AD_CONFIG.get("updated_at") or ""),
+    }
+
+
+def _format_ad_status_html_and_buttons() -> tuple[str, list]:
+    mid = int(AD_CONFIG.get("msg_id") or 0)
+    ext_url = str(AD_CONFIG.get("external_url") or "").strip()
+    has_video = mid > 0 or bool(ext_url)
+    enabled = bool(AD_CONFIG.get("enabled", False)) and has_video
+    tgt = str(AD_CONFIG.get("target") or "anime")
+    tgt_lbl = AD_TARGET_LABELS.get(tgt, AD_TARGET_LABELS["anime"])
+    skip_val = int(AD_CONFIG.get("skip_after") or 0)
+    skip_lbl = "сразу" if skip_val <= 0 else f"через {skip_val} сек."
+    cd_val = int(AD_CONFIG.get("cooldown_min") or 0)
+    cd_lbl = "каждый запуск" if cd_val <= 0 else (f"раз в {cd_val // 60} ч." if cd_val >= 60 and cd_val % 60 == 0 else f"раз в {cd_val} мин.")
+    views = int(AD_CONFIG.get("views") or 0)
+    clicks = int(AD_CONFIG.get("clicks") or 0)
+    skips = int(AD_CONFIG.get("skips") or 0)
+    ctr = f"{(clicks / views * 100):.1f}%" if views > 0 else "0%"
+
+    if ext_url:
+        src_lbl = f"Внешняя ссылка: <code>{html.escape(ext_url[:60])}</code>"
+    elif mid > 0:
+        dur = AD_CONFIG.get("duration")
+        dur_str = f"{dur} сек." if dur else "—"
+        size_str = AD_CONFIG.get("size") or "—"
+        src_lbl = f"Telegram видео · <code>{html.escape(dur_str)}</code> · <code>{html.escape(size_str)}</code>"
+    else:
+        src_lbl = "⚪️ <i>видео не загружено</i>"
+
+    title_lbl = html.escape(str(AD_CONFIG.get("title") or "—"))
+    desc_lbl = html.escape(str(AD_CONFIG.get("description") or "—"))
+    cta_lbl = html.escape(str(AD_CONFIG.get("cta_text") or "Перейти"))
+    link_raw = str(AD_CONFIG.get("link_url") or "")
+    link_lbl = f"<code>{html.escape(link_raw)}</code>" if link_raw else "<i>не задана</i>"
+    status_lbl = "🟢 <b>Включена</b>" if enabled else "⏸ <b>Выключена</b>"
+
+    text = (
+        "📣 <b>Реклама в Плеере 1 (Аниме и свои видео)</b>\n"
+        "<i>Второй плеер (внешний каталог) не затрагивается.</i>\n\n"
+        f"• Статус: {status_lbl}\n"
+        f"• Видео: {src_lbl}\n"
+        f"• Где показывать: <b>{html.escape(tgt_lbl)}</b>\n"
+        f"• Пропустить: <b>{html.escape(skip_lbl)}</b>\n"
+        f"• Частота: <b>{html.escape(cd_lbl)}</b>\n"
+        f"• Заголовок: {title_lbl}\n"
+        f"• Подпись: {desc_lbl}\n"
+        f"• Кнопка: <code>{cta_lbl}</code> → {link_lbl}\n"
+        f"• Статистика: <code>{views:,}</code> показов · <code>{clicks:,}</code> кликов (CTR <code>{ctr}</code>) · <code>{skips:,}</code> пропусков"
+    )
+    toggle_btn = (
+        Button.inline("⏸ Выключить", b"ad:off")
+        if enabled
+        else Button.inline("▶️ Включить", b"ad:on")
+    )
+    buttons = [
+        [toggle_btn, Button.inline("📤 Загрузить видео", b"ad:upload")],
+        [Button.inline("✏️ Заголовок", b"ad:edit:title"), Button.inline("📝 Подпись", b"ad:edit:description")],
+        [Button.inline("🔗 Ссылка", b"ad:edit:link_url"), Button.inline("🔘 Кнопка", b"ad:edit:cta_text")],
+        [Button.inline(f"⏱ Пропуск: {skip_val}с", b"ad:cycle:skip"), Button.inline(f"🎯 {tgt_lbl}", b"ad:cycle:target")],
+        [Button.inline(f"🔁 {cd_lbl}", b"ad:cycle:cooldown"), Button.inline("🌐 URL видео", b"ad:edit:external_url")],
+        [Button.inline("🔄 Обновить", b"ad:refresh"), Button.inline("🧹 Сбросить стат.", b"ad:reset_stats")],
+    ]
+    if has_video:
+        buttons.append([Button.inline("🗑 Удалить видео", b"ad:del")])
+    return text, buttons
+
+
+async def _handle_ad_pending_text(event, uid: int, text: str) -> bool:
+    field = AD_PENDING.get(uid)
+    if not field:
+        return False
+    low = text.strip().lower()
+    if low in ("отмена", "cancel", "стоп", "stop"):
+        AD_PENDING.pop(uid, None)
+        txt, btns = _format_ad_status_html_and_buttons()
+        await event.respond(txt, parse_mode="html", link_preview=False, buttons=btns)
+        return True
+    if field == "upload":
+        await event.respond(
+            "📣 Сейчас я жду <b>видеофайл</b> (MP4) для рекламы.\n"
+            "Можно сразу добавить подпись в формате:\n<code>Заголовок\nhttps://ссылка\n5</code>\n\n"
+            "Или нажмите «Отмена».",
+            parse_mode="html",
+            buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]],
+        )
+        return True
+
+    val = text.strip()
+    clear_cmd = low in ("-", "очистить", "clear", "удалить", "нет")
+    if field == "title":
+        AD_CONFIG["title"] = "" if clear_cmd else val[:120]
+    elif field == "description":
+        AD_CONFIG["description"] = "" if clear_cmd else val[:200]
+    elif field == "cta_text":
+        AD_CONFIG["cta_text"] = "Перейти" if clear_cmd else (val[:32] or "Перейти")
+    elif field == "link_url":
+        if clear_cmd:
+            AD_CONFIG["link_url"] = ""
+        else:
+            safe_u = _sanitize_ad_https_url(val)
+            if not safe_u:
+                await event.respond(
+                    "⚠️ Нужна ссылка с <code>https://</code> (например <code>https://t.me/channel</code>) или отправьте <code>-</code> чтобы очистить.",
+                    parse_mode="html",
+                    buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]],
+                )
+                return True
+            AD_CONFIG["link_url"] = safe_u
+    elif field == "external_url":
+        if clear_cmd:
+            AD_CONFIG["external_url"] = ""
+            if int(AD_CONFIG.get("msg_id") or 0) <= 0:
+                AD_CONFIG["enabled"] = False
+        else:
+            safe_u = _sanitize_ad_https_url(val)
+            if not safe_u:
+                await event.respond(
+                    "⚠️ Нужна прямая <code>https://</code> ссылка на MP4 видео или <code>-</code> чтобы очистить.",
+                    parse_mode="html",
+                    buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]],
+                )
+                return True
+            AD_CONFIG["external_url"] = safe_u
+            AD_CONFIG["enabled"] = True
+    elif field == "skip_after":
+        m = re.search(r"\d+", val)
+        if not m:
+            await event.respond("⚠️ Отправьте число секунд (от 0 до 60).", buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]])
+            return True
+        AD_CONFIG["skip_after"] = max(0, min(int(m.group(0)), 60))
+
+    AD_PENDING.pop(uid, None)
+    AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    save_ad_config(AD_CONFIG)
+    txt, btns = _format_ad_status_html_and_buttons()
+    await event.respond("✅ Сохранено!\n\n" + txt, parse_mode="html", link_preview=False, buttons=btns)
+    return True
+
 # ------------------------------------------------------------------------------
 # Forum Group Topic Management (Auto-creating & caching category topics)
 # ------------------------------------------------------------------------------
@@ -2775,6 +3192,7 @@ def _build_site_catalog_items(
             "KINOPLUS_METADATA_DUMP" in _t_up
             or _SITE_CLOUD_STATE_MARKER in _t_up
             or "KINOPLUS_INTRO" in _t_up
+            or "KINOPLUS_AD" in _t_up
             or _fn_low.endswith(".jsonl.gz")
             or _fn_low.endswith(".csv.gz")
             or "kinoplus_metadata_" in _fn_low
@@ -3788,6 +4206,8 @@ async def _sync_single_storage_tail(storage: str, target_chat: int) -> int:
             s_key = make_storage_key(storage, msg.id)
             if _maybe_recover_intro_from_msg(storage, msg):
                 continue
+            if _maybe_recover_ad_from_msg(storage, msg):
+                continue
             if DISABLED_MARKER in (msg.raw_text or "") and s_key not in DISABLED_IDS:
                 DISABLED_IDS.add(s_key)
                 disabled_changed = True
@@ -3937,6 +4357,8 @@ async def _sync_single_storage_full(
 
             s_key = make_storage_key(storage, msg.id)
             if _maybe_recover_intro_from_msg(storage, msg):
+                continue
+            if _maybe_recover_ad_from_msg(storage, msg):
                 continue
             if DISABLED_MARKER in (msg.raw_text or ""):
                 fresh_disabled.add(s_key)
@@ -6295,6 +6717,129 @@ async def handle_callbacks(event):
             await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
             return
 
+    if data.startswith("ad:"):
+        if event.sender_id != ADMIN_ID:
+            await event.answer("Доступно только владельцу.", alert=True)
+            return
+        uid = int(event.sender_id)
+        action = data.split(":", 1)[1]
+        if action == "upload":
+            AD_PENDING[uid] = "upload"
+            await event.answer("Жду видео для рекламы")
+            await event.edit(
+                "📣 <b>Отправьте рекламное видео (MP4 H.264)</b>\n\n"
+                "Можно отправить просто видео, либо сразу с подписью (быстрая настройка):\n"
+                "<code>Заголовок рекламы\nПодпись (необязательно)\nhttps://ваша-ссылка.com\n5</code>\n\n"
+                "<i>Видео сохранится в хранилище и не попадёт в каталог фильмов.</i>",
+                parse_mode="html",
+                buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]],
+            )
+            return
+        if action == "cancel":
+            AD_PENDING.pop(uid, None)
+            await event.answer("Отменено")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action == "refresh":
+            await event.answer("Обновлено")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action == "reset_stats":
+            AD_CONFIG["views"] = 0
+            AD_CONFIG["clicks"] = 0
+            AD_CONFIG["skips"] = 0
+            save_ad_config(AD_CONFIG, bump_catalog=False)
+            await event.answer("Счётчики сброшены")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action in ("on", "off"):
+            has_video = int(AD_CONFIG.get("msg_id") or 0) > 0 or bool(AD_CONFIG.get("external_url"))
+            if action == "on" and not has_video:
+                await event.answer("Сначала загрузите видео или укажите URL.", alert=True)
+                return
+            AD_CONFIG["enabled"] = (action == "on")
+            AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_ad_config(AD_CONFIG)
+            await event.answer("▶️ Реклама включена" if action == "on" else "⏸ Реклама выключена")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action == "cycle:skip":
+            cur = int(AD_CONFIG.get("skip_after") or 0)
+            nxt = AD_SKIP_PRESETS[(AD_SKIP_PRESETS.index(cur) + 1) % len(AD_SKIP_PRESETS)] if cur in AD_SKIP_PRESETS else 5
+            AD_CONFIG["skip_after"] = nxt
+            AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_ad_config(AD_CONFIG)
+            await event.answer(f"Пропуск: {'сразу' if nxt == 0 else str(nxt) + ' сек.'}")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action == "cycle:target":
+            cur = str(AD_CONFIG.get("target") or "anime")
+            nxt = AD_TARGETS[(AD_TARGETS.index(cur) + 1) % len(AD_TARGETS)] if cur in AD_TARGETS else "anime"
+            AD_CONFIG["target"] = nxt
+            AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_ad_config(AD_CONFIG)
+            await event.answer(AD_TARGET_LABELS[nxt])
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action == "cycle:cooldown":
+            cur = int(AD_CONFIG.get("cooldown_min") or 0)
+            nxt = AD_COOLDOWN_PRESETS[(AD_COOLDOWN_PRESETS.index(cur) + 1) % len(AD_COOLDOWN_PRESETS)] if cur in AD_COOLDOWN_PRESETS else 0
+            AD_CONFIG["cooldown_min"] = nxt
+            AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_ad_config(AD_CONFIG)
+            await event.answer("Каждый запуск" if nxt == 0 else f"Раз в {nxt} мин.")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+        if action.startswith("edit:"):
+            field = action.split(":", 1)[1]
+            prompts = {
+                "title": "✏️ Отправьте <b>заголовок</b> рекламы (например: <code>Подпишись на наш канал</code>) или <code>-</code> чтобы очистить:",
+                "description": "📝 Отправьте <b>короткую подпись</b> под заголовком (например: <code>Новые серии выходят раньше всех</code>) или <code>-</code> чтобы очистить:",
+                "link_url": "🔗 Отправьте <b>ссылку перехода</b> (<code>https://...</code>) или <code>-</code> чтобы очистить:",
+                "cta_text": "🔘 Отправьте <b>текст кнопки</b> (например: <code>Открыть</code>, <code>Перейти</code>, <code>Смотреть</code>):",
+                "external_url": "🌐 Отправьте прямую <code>https://...mp4</code> ссылку на рекламное видео или <code>-</code> чтобы очистить:",
+            }
+            if field in prompts:
+                AD_PENDING[uid] = field
+                await event.answer()
+                await event.edit(
+                    prompts[field],
+                    parse_mode="html",
+                    buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]],
+                )
+                return
+        if action == "del":
+            AD_PENDING.pop(uid, None)
+            await _cleanup_previous_ad_message()
+            views = int(AD_CONFIG.get("views") or 0)
+            clicks = int(AD_CONFIG.get("clicks") or 0)
+            skips = int(AD_CONFIG.get("skips") or 0)
+            AD_CONFIG.update({
+                "enabled": False,
+                "storage": "",
+                "msg_id": 0,
+                "stream_id": "",
+                "external_url": "",
+                "size": "",
+                "duration": None,
+                "views": views,
+                "clicks": clicks,
+                "skips": skips,
+                "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            })
+            save_ad_config(AD_CONFIG)
+            await event.answer("🗑 Рекламное видео удалено")
+            txt, btns = _format_ad_status_html_and_buttons()
+            await event.edit(txt, parse_mode="html", link_preview=False, buttons=btns)
+            return
+
     set_intro_m = re.match(r"^set_intro:(bin|forum):(\d+)$", data)
     if set_intro_m:
         if event.sender_id != ADMIN_ID:
@@ -7494,6 +8039,7 @@ async def handle_start(event):
         "• `/regrab <название или kpID>` — удалить старые серии из хранилищ и перезагрузить сериал заново\n"
         "• `/sync_site [dry]` — принудительно отправить весь каталог (с KP/TMDB/IMDb ID) на сайт по Webhook\n"
         "• `/intro` — загрузить, включить/выключить или удалить интро-заставку перед фильмами\n"
+        "• `/ad` — реклама (преролл с кнопкой «Пропустить») для аниме и своих видео\n"
         "• `/anime` — панель управления AniLiberty (источник AniLiberty/Telegram, 1080p/720p, пауза/стоп/продолжить, темы)\n"
         "• `/metadata` — сборщик и выгрузка полной базы метаданных (kino_id, TMDB/IMDb, CSV/JSONL для Supabase → Telegram)\n"
         "• `/vibix` — дополнительный каталог и Плеер 2 (синхронизация, фильтр аниме, вкл/выкл)\n"
@@ -7525,6 +8071,31 @@ async def handle_login_code_cmd(event):
         sender_username=getattr(sender, "username", None),
         sender_first_name=getattr(sender, "first_name", None),
     )
+
+
+@bot.on(events.NewMessage(pattern=r"^/(?:ad|ads|reklama)(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
+async def handle_ad_cmd(event):
+    """Manage Player 1 pre-roll video ad (anime & own videos only)."""
+    if not is_owner(event):
+        return
+    raw = (event.raw_text or "").strip()
+    parts = raw.split(maxsplit=1)
+    arg = parts[1].strip().lower() if len(parts) > 1 else ""
+    if arg in ("cancel", "отмена"):
+        AD_PENDING.pop(int(event.sender_id), None)
+    elif arg in ("on", "вкл", "enable"):
+        if int(AD_CONFIG.get("msg_id") or 0) <= 0 and not AD_CONFIG.get("external_url"):
+            await event.respond("⚠️ Сначала загрузите видео или укажите ссылку в /ad.")
+            return
+        AD_CONFIG["enabled"] = True
+        AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_ad_config(AD_CONFIG)
+    elif arg in ("off", "выкл", "disable"):
+        AD_CONFIG["enabled"] = False
+        AD_CONFIG["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_ad_config(AD_CONFIG)
+    txt, btns = _format_ad_status_html_and_buttons()
+    await event.respond(txt, parse_mode="html", link_preview=False, buttons=btns)
 
 
 @bot.on(events.NewMessage(pattern=r"^/intro(?:@[A-Za-z0-9_]+)?(?:\s|$)"))
@@ -13882,6 +14453,9 @@ async def handle_media(event):
         query_text = (message.raw_text or "").strip()
         if not query_text:
             return
+        if is_owner(event) and int(event.sender_id) in AD_PENDING:
+            if await _handle_ad_pending_text(event, int(event.sender_id), query_text):
+                return
         if is_owner(event) and event.sender_id in INTRO_UPLOAD_PENDING:
             if query_text.lower() in ("отмена", "cancel", "стоп", "stop"):
                 INTRO_UPLOAD_PENDING.discard(int(event.sender_id))
@@ -13920,6 +14494,57 @@ async def handle_media(event):
         return
 
     raw_caption = message.raw_text or ""
+    is_ad_upload = (
+        AD_PENDING.get(int(event.sender_id)) == "upload"
+        or bool(AD_TRIGGER_RE.search(raw_caption))
+    )
+    if is_ad_upload:
+        if not is_video_upload_message(message):
+            await event.respond(
+                "⚠️ Для рекламы нужен именно <b>видеофайл</b> (MP4/MOV/WebM).",
+                parse_mode="html",
+                buttons=[[Button.inline("❌ Отмена", b"ad:cancel")]],
+            )
+            return
+        status_msg = await event.respond("⏳ <i>Сохраняю рекламное видео...</i>", parse_mode="html")
+        try:
+            ad_msg = await bot.send_file(
+                BIN_CHANNEL,
+                file=message.media,
+                caption="📣 Kino+ Реклама (преролл)",
+            )
+            new_key = make_storage_key("bin", ad_msg.id)
+            await _cleanup_previous_ad_message(skip_key=new_key)
+            try:
+                await ad_msg.edit(
+                    _build_ad_storage_caption(ad_msg.id, storage="bin", disabled=False),
+                    parse_mode="html",
+                    link_preview=False,
+                )
+            except Exception as edit_err:
+                logger.warning(f"Could not update ad caption in bin for {ad_msg.id}: {edit_err}")
+            parsed_shortcuts = _parse_ad_caption_shortcuts(raw_caption)
+            for k_sc, v_sc in parsed_shortcuts.items():
+                AD_CONFIG[k_sc] = v_sc
+            _register_ad_from_msg("bin", ad_msg, enabled=True)
+            AD_PENDING.pop(int(event.sender_id), None)
+            txt, btns = _format_ad_status_html_and_buttons()
+            await status_msg.edit(
+                "✅ <b>Реклама сохранена и включена!</b>\n"
+                "Можешь сразу поправить заголовок, ссылку или время пропуска кнопками ниже.\n\n" + txt,
+                parse_mode="html",
+                link_preview=False,
+                buttons=btns,
+            )
+            logger.info(f"Updated Kino+ pre-roll ad -> {new_key}")
+        except Exception as e:
+            logger.error(f"Error saving ad video: {e}", exc_info=True)
+            await status_msg.edit(
+                f"❌ <b>Не удалось сохранить рекламу:</b> <code>{html.escape(str(e))}</code>",
+                parse_mode="html",
+            )
+        return
+
     is_intro_upload = (
         int(event.sender_id) in INTRO_UPLOAD_PENDING
         or bool(INTRO_TRIGGER_RE.search(raw_caption))
@@ -16180,8 +16805,9 @@ async def handle_lite_film(request):
         all_items=_get_cached_site_items(),
         season_num=season_num,
         episode_num=ep_num,
+        ad_config=_get_public_ad_payload(),
     )
-    return _lite_html_response(request, html_doc, cache_control="public, max-age=180")
+    return _lite_html_response(request, html_doc, cache_control="public, max-age=60")
 
 
 def _make_verified_cookie_value(tg_user_id: int | None = None) -> str:
@@ -16366,14 +16992,17 @@ async def handle_miniapp_catalog(request):
     type_filter = (q.get("type") or "").strip() or None
 
     intro_payload = _get_public_intro_payload()
+    ad_payload = _get_public_ad_payload()
     intro_sig = (
         intro_payload.get("storage") if intro_payload else "",
         intro_payload.get("msg_id") if intro_payload else 0,
         bool(intro_payload),
+        ad_payload.get("updated_at") if ad_payload else "",
+        bool(ad_payload),
     )
     turnstile_active = _is_turnstile_active(request)
     cache_key = (
-        "v11",
+        "v12",
         _catalog_version,
         _title_extras_version,
         aniliberty_mgr.version,
@@ -16402,6 +17031,7 @@ async def handle_miniapp_catalog(request):
                     "tmdb_enabled": tmdb_client.is_configured(),
                     "omdb_enabled": omdb_client.is_configured(),
                     "intro": intro_payload,
+                    "ad": ad_payload,
                     "items": all_items,
                     "total": len(all_items),
                     "generated_at": _utc_now_iso(),
@@ -16548,6 +17178,31 @@ async def handle_ext_meta(request):
         allow_live=True,
     )
     return web.json_response(meta, headers={"Cache-Control": "no-store"})
+
+
+async def handle_ad_config(request):
+    """Return active Player 1 pre-roll ad config (safe public JSON)."""
+    payload = _get_public_ad_payload()
+    return web.json_response(payload or {"enabled": False}, headers={"Cache-Control": "no-store"})
+
+
+async def handle_ad_event(request):
+    """Track anonymous impression / click / skip counters for Player 1 pre-roll ad."""
+    global _AD_DIRTY_EVENTS
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    ev = str((body or {}).get("event") or "").strip().lower()
+    if ev not in ("view", "click", "skip"):
+        return web.json_response({"ok": False}, status=400, headers={"Cache-Control": "no-store"})
+    key_map = {"view": "views", "click": "clicks", "skip": "skips"}
+    cnt_key = key_map[ev]
+    AD_CONFIG[cnt_key] = int(AD_CONFIG.get(cnt_key) or 0) + 1
+    _AD_DIRTY_EVENTS += 1
+    if ev == "click" or _AD_DIRTY_EVENTS >= 5:
+        save_ad_config(AD_CONFIG, bump_catalog=False)
+    return web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
 
 
 
@@ -18737,6 +19392,8 @@ def create_app():
     app.router.add_get("/api/ext/item/{id}", handle_ext_item)
     app.router.add_get("/api/ext/resolve", handle_ext_resolve)
     app.router.add_get("/api/ext/meta", handle_ext_meta)
+    app.router.add_get("/api/ad/config", handle_ad_config)
+    app.router.add_post("/api/ad/event", handle_ad_event)
 
     # Developer Portal Management API & Crypto Pay (@send) Webhook
     app.router.add_get("/api/developer/overview", handle_dev_overview)

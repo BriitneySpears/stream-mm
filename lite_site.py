@@ -200,6 +200,22 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #2c2c37;color:#e8e8ee}
 .player-box{margin:14px 0 10px;background:#000;border:1px solid #2d2d38;aspect-ratio:16/9;position:relative;overflow:hidden}
 .player-box video,.player-box iframe,.player-box ins{width:100%;height:100%;display:block;border:0}
 .player-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9b9ba8;font-size:13px;padding:12px;text-align:center}
+.ad-layer{position:absolute;inset:0;background:#000;z-index:10;display:flex;flex-direction:column;justify-content:space-between;pointer-events:auto}
+.ad-layer video{width:100%;height:100%;object-fit:contain;background:#000}
+.ad-top{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:2;pointer-events:none}
+.ad-badge{background:rgba(15,15,20,.78);border:1px solid rgba(255,255,255,.18);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.02em}
+.ad-mute{pointer-events:auto;background:rgba(15,15,20,.78);border:1px solid rgba(255,255,255,.22);color:#fff;font-size:12px;padding:4px 10px;border-radius:999px;cursor:pointer}
+.ad-bottom{position:absolute;left:0;right:0;bottom:0;padding:24px 12px 12px;background:linear-gradient(to top,rgba(0,0,0,.88),rgba(0,0,0,.35) 65%,transparent);display:flex;align-items:flex-end;justify-content:space-between;gap:10px;z-index:2;pointer-events:none}
+.ad-info{min-width:0;max-width:68%;display:flex;flex-direction:column;gap:3px;pointer-events:auto}
+.ad-title{color:#fff;font-weight:700;font-size:14px;line-height:1.25;text-shadow:0 1px 4px rgba(0,0,0,.8)}
+.ad-desc{color:#d7d7e0;font-size:12px;line-height:1.3;text-shadow:0 1px 3px rgba(0,0,0,.8)}
+.ad-cta{display:inline-flex;align-items:center;gap:4px;margin-top:4px;align-self:flex-start;background:#ee5087;color:#fff!important;text-decoration:none!important;font-weight:700;font-size:12px;padding:5px 12px;border-radius:4px}
+.ad-cta:hover{background:#d93f76}
+.ad-skip{pointer-events:auto;flex:none;background:rgba(18,18,24,.88);border:1px solid rgba(255,255,255,.28);color:#fff;font:600 12.5px/1.2 inherit;padding:7px 13px;border-radius:4px;cursor:pointer;white-space:nowrap}
+.ad-skip:disabled{opacity:.78;cursor:default}
+.ad-skip:not(:disabled):hover{background:#ee5087;border-color:#ee5087}
+.ad-prog{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.16);z-index:3}
+.ad-prog-fill{height:100%;width:0%;background:#ee5087;transition:width .18s linear}
 .p-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px;font-size:13px}
 .p-btn{padding:5px 12px;font:600 12.5px/1.2 inherit;border:1px solid #363643;background:#1a1a22;color:#d9d9e3;cursor:pointer;text-decoration:none}
 .p-btn:hover{border-color:#ee5087;color:#fff}
@@ -509,6 +525,7 @@ def render_detail_page(
     all_items: list[dict[str, Any]],
     season_num: int | None = None,
     episode_num: int | None = None,
+    ad_config: dict[str, Any] | None = None,
 ) -> str:
     title = str(item.get("title") or "Без названия").strip()
     orig_title = str(item.get("original_title") or "").strip()
@@ -584,12 +601,29 @@ def render_detail_page(
 
     # Compact inline player data (zero secrets, neutral naming!)
     alt_data = item.get("alt_player") if isinstance(item.get("alt_player"), dict) else None
+    item_kind = "anime" if t_lbl == "Аниме" else ("serial" if t_lbl == "Сериал" else "movie")
+    safe_ad = None
+    if not is_ext_only and isinstance(ad_config, dict) and ad_config.get("enabled"):
+        ad_vurl = _safe_url(ad_config.get("url"), allow_relative=True)
+        if ad_vurl:
+            safe_ad = {
+                "enabled": True,
+                "url": ad_vurl,
+                "title": str(ad_config.get("title") or "").strip(),
+                "description": str(ad_config.get("description") or "").strip(),
+                "cta_text": str(ad_config.get("cta_text") or "Перейти").strip() or "Перейти",
+                "link_url": _safe_url(ad_config.get("link_url")),
+                "skip_after": max(0, min(int(ad_config.get("skip_after") or 0), 60)),
+                "target": str(ad_config.get("target") or "anime"),
+                "cooldown_min": max(0, min(int(ad_config.get("cooldown_min") or 0), 10080)),
+            }
     player_cfg = {
         "botId": str(item.get("bot_id") or ""),
         "kpId": item.get("kp_id"),
         "imdbId": item.get("imdb_id") or "",
         "logo": logo_url,
         "h1Text": h1_text,
+        "itemType": item_kind,
         "isSerial": bool(is_serial),
         "isExtOnly": bool(is_ext_only),
         "initialMode": initial_mode,
@@ -597,6 +631,7 @@ def render_detail_page(
         "season": active_season_num,
         "episode": active_ep_num,
         "poster": backdrop,
+        "ad": safe_ad,
         "alt": {
             "publisher_id": str(alt_data.get("publisher_id") or "") if alt_data else "",
             "data_type": str(alt_data.get("data_type") or "") if alt_data else "",
@@ -716,8 +751,41 @@ def render_detail_page(
   var extVoList = [];
   var hlsInst = null;
   var sdkLoaded = false;
+  var adTimer = null;
+  var adWatchdog = null;
+  var adShown = false;
 
+  function sendAdEvent(evName){{
+    try {{
+      var body = JSON.stringify({{event: evName}});
+      if (navigator.sendBeacon) {{
+        navigator.sendBeacon("/api/ad/event", new Blob([body], {{type: "application/json"}}));
+      }} else {{
+        fetch("/api/ad/event", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: body, keepalive: true}}).catch(function(){{}});
+      }}
+    }} catch(e){{}}
+  }}
+  function clearAdTimers(){{
+    if (adTimer) {{ clearInterval(adTimer); adTimer = null; }}
+    if (adWatchdog) {{ clearTimeout(adWatchdog); adWatchdog = null; }}
+  }}
+  function shouldShowAd(){{
+    if (adShown || mode !== "p1" || CFG.isExtOnly || !CFG.ad || !CFG.ad.enabled || !CFG.ad.url) return false;
+    var tgt = CFG.ad.target || "anime";
+    var isAnime = CFG.itemType === "anime";
+    if (tgt === "anime" && !isAnime) return false;
+    if (tgt === "own" && isAnime) return false;
+    var cd = Number(CFG.ad.cooldown_min) || 0;
+    if (cd > 0) {{
+      try {{
+        var last = Number(localStorage.getItem("kino_ad_last_ts") || 0);
+        if (last > 0 && (Date.now() - last) < cd * 60000) return false;
+      }} catch(e){{}}
+    }}
+    return true;
+  }}
   function cleanBox(){{
+    clearAdTimers();
     if (hlsInst) {{ try {{ hlsInst.destroy(); }} catch(e){{}} hlsInst = null; }}
     box.innerHTML = "";
   }}
@@ -728,7 +796,7 @@ def render_detail_page(
     s.onload = cb;
     document.head.appendChild(s);
   }}
-  function mountP1(url){{
+  function mountP1Main(url){{
     cleanBox();
     if (!url) {{ box.innerHTML = '<div class="player-msg">Видеопоток недоступен</div>'; return; }}
     var v = document.createElement("video");
@@ -744,6 +812,130 @@ def render_detail_page(
         }} else {{ v.src = url; }}
       }});
     }} else {{ v.src = url; }}
+  }}
+  function mountP1(url){{
+    if (!url) {{ mountP1Main(url); return; }}
+    if (!shouldShowAd()) {{ mountP1Main(url); return; }}
+    adShown = true;
+    cleanBox();
+    var ad = CFG.ad;
+    var layer = document.createElement("div");
+    layer.className = "ad-layer";
+    var av = document.createElement("video");
+    av.playsInline = true;
+    av.preload = "auto";
+    av.src = ad.url;
+    layer.appendChild(av);
+
+    var top = document.createElement("div");
+    top.className = "ad-top";
+    var badge = document.createElement("span");
+    badge.className = "ad-badge";
+    badge.textContent = "Реклама";
+    var muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "ad-mute";
+    muteBtn.textContent = "🔊";
+    top.appendChild(badge);
+    top.appendChild(muteBtn);
+    layer.appendChild(top);
+
+    var btm = document.createElement("div");
+    btm.className = "ad-bottom";
+    var info = document.createElement("div");
+    info.className = "ad-info";
+    if (ad.title) {{
+      var tEl = document.createElement("div");
+      tEl.className = "ad-title";
+      tEl.textContent = ad.title;
+      info.appendChild(tEl);
+    }}
+    if (ad.description) {{
+      var dEl = document.createElement("div");
+      dEl.className = "ad-desc";
+      dEl.textContent = ad.description;
+      info.appendChild(dEl);
+    }}
+    if (ad.link_url && /^https:\\/\\//i.test(ad.link_url)) {{
+      var cta = document.createElement("a");
+      cta.className = "ad-cta";
+      cta.href = ad.link_url;
+      cta.target = "_blank";
+      cta.rel = "noopener noreferrer";
+      cta.textContent = (ad.cta_text || "Перейти") + " ↗";
+      cta.onclick = function(){{ sendAdEvent("click"); }};
+      info.appendChild(cta);
+    }}
+    var skipBtn = document.createElement("button");
+    skipBtn.type = "button";
+    skipBtn.className = "ad-skip";
+    var rem = Math.max(0, Number(ad.skip_after) || 0);
+    if (rem > 0) {{
+      skipBtn.disabled = true;
+      skipBtn.textContent = "Пропустить через " + rem + " сек.";
+    }} else {{
+      skipBtn.textContent = "Пропустить ›";
+    }}
+    btm.appendChild(info);
+    btm.appendChild(skipBtn);
+    layer.appendChild(btm);
+
+    var prog = document.createElement("div");
+    prog.className = "ad-prog";
+    var fill = document.createElement("div");
+    fill.className = "ad-prog-fill";
+    prog.appendChild(fill);
+    layer.appendChild(prog);
+    box.appendChild(layer);
+
+    var finished = false;
+    function finish(wasSkip){{
+      if (finished) return;
+      finished = true;
+      clearAdTimers();
+      try {{ localStorage.setItem("kino_ad_last_ts", String(Date.now())); }} catch(e){{}}
+      if (wasSkip) sendAdEvent("skip");
+      try {{ av.pause(); av.removeAttribute("src"); av.load(); }} catch(e){{}}
+      if (mode === "p1") mountP1Main(url);
+    }}
+    function startCountdown(){{
+      if (adTimer || rem <= 0) return;
+      adTimer = setInterval(function(){{
+        rem -= 1;
+        if (rem <= 0) {{
+          clearInterval(adTimer); adTimer = null;
+          skipBtn.disabled = false;
+          skipBtn.textContent = "Пропустить ›";
+        }} else {{
+          skipBtn.textContent = "Пропустить через " + rem + " сек.";
+        }}
+      }}, 1000);
+    }}
+    muteBtn.onclick = function(){{
+      av.muted = !av.muted;
+      muteBtn.textContent = av.muted ? "🔇" : "🔊";
+    }};
+    skipBtn.onclick = function(){{ if (!skipBtn.disabled) finish(true); }};
+    av.onended = function(){{ finish(false); }};
+    av.onerror = function(){{ finish(false); }};
+    av.ontimeupdate = function(){{
+      if (av.duration > 0) fill.style.width = Math.min(100, (av.currentTime / av.duration) * 100) + "%";
+    }};
+    av.onplaying = function(){{
+      if (adWatchdog) {{ clearTimeout(adWatchdog); adWatchdog = null; }}
+      sendAdEvent("view");
+      startCountdown();
+    }};
+    adWatchdog = setTimeout(function(){{ if (av.readyState < 2) finish(false); }}, 7000);
+    var p = av.play();
+    if (p && typeof p.catch === "function") {{
+      p.catch(function(){{
+        av.muted = true;
+        muteBtn.textContent = "🔇";
+        var p2 = av.play();
+        if (p2 && typeof p2.catch === "function") p2.catch(function(){{ finish(false); }});
+      }});
+    }}
   }}
   function scanSdk(){{
     try {{

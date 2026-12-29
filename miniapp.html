@@ -3412,6 +3412,28 @@
       transform: scale(0.96);
     }
 
+    .ad-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 12;
+      display: none;
+      background: #000;
+    }
+    .ad-overlay.active { display: block; }
+    .ad-overlay video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+    .ad-ov-top { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; align-items: center; justify-content: space-between; z-index: 2; pointer-events: none; }
+    .ad-ov-badge { background: rgba(15,15,20,0.8); border: 1px solid rgba(255,255,255,0.2); color: #fff; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; }
+    .ad-ov-mute { pointer-events: auto; background: rgba(15,15,20,0.8); border: 1px solid rgba(255,255,255,0.24); color: #fff; font-size: 13px; padding: 4px 10px; border-radius: 999px; cursor: pointer; }
+    .ad-ov-bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 12px 12px; background: linear-gradient(to top, rgba(0,0,0,0.9), rgba(0,0,0,0.35) 65%, transparent); display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; z-index: 2; pointer-events: none; }
+    .ad-ov-info { min-width: 0; max-width: 68%; display: flex; flex-direction: column; gap: 3px; pointer-events: auto; }
+    .ad-ov-title { color: #fff; font-size: 14px; font-weight: 700; line-height: 1.25; }
+    .ad-ov-desc { color: rgba(255,255,255,0.82); font-size: 12px; line-height: 1.3; }
+    .ad-ov-cta { display: inline-flex; align-items: center; align-self: flex-start; margin-top: 4px; padding: 6px 13px; border-radius: 999px; background: #ee5087; color: #fff; font-size: 12px; font-weight: 700; text-decoration: none; }
+    .ad-ov-skip { pointer-events: auto; flex: none; min-height: 36px; padding: 0 14px; border-radius: 999px; background: rgba(20,20,24,0.88); border: 1px solid rgba(255,255,255,0.28); color: #fff; font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+    .ad-ov-skip:disabled { opacity: 0.78; cursor: default; }
+    .ad-ov-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,0.18); z-index: 3; }
+    .ad-ov-prog-fill { height: 100%; width: 0%; background: #ee5087; transition: width 180ms linear; }
+
     @media (hover: hover) {
       .skip-intro-btn:hover {
         background: var(--tg-theme-button-color);
@@ -8118,6 +8140,7 @@
             <div class="player-audio-menu" id="playerAudioMenu" role="menu" aria-label="Выбор озвучки"></div>
           </div>
           <button class="skip-intro-btn" id="skipIntroBtn" type="button" data-lg-button>Пропустить заставку ›</button>
+          <div class="ad-overlay" id="adOverlay" data-lg-ignore></div>
           <div class="ext-player-wrap" id="extPlayerWrap" data-lg-ignore></div>
           <div class="wp-reaction-layer" id="wpReactionLayer" aria-hidden="true" data-lg-ignore></div>
           <div class="player-overlay" id="playerOverlay" data-lg-ignore></div>
@@ -8761,6 +8784,9 @@
         extEpisodeNum: 1,
         extVoiceoverMap: loadJson("kino_ext_vo_v1", {}),
         skipIntroOnce: false,
+        ad: null,
+        playingAd: false,
+        adFinishedKeys: {},
         deepLinkHandled: false,
         activeProfileId: initialActiveProfileId,
         childProfiles: loadJson(LS_LOCAL_PROFILES, []),
@@ -12102,8 +12128,196 @@
         }
       }
 
+      let _adTimer = null;
+      let _adWatchdog = null;
+
+      function sendAdEvent(evName) {
+        try {
+          const body = JSON.stringify({ event: evName });
+          if (navigator.sendBeacon) {
+            navigator.sendBeacon("/api/ad/event", new Blob([body], { type: "application/json" }));
+          } else {
+            fetch("/api/ad/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: body, keepalive: true }).catch(function () {});
+          }
+        } catch (e) {}
+      }
+
+      function clearAdPlaybackState() {
+        if (_adTimer) { clearInterval(_adTimer); _adTimer = null; }
+        if (_adWatchdog) { clearTimeout(_adWatchdog); _adWatchdog = null; }
+        state.playingAd = false;
+        const ov = document.getElementById("adOverlay");
+        if (ov) {
+          const av = ov.querySelector("video");
+          if (av) {
+            try { av.pause(); av.removeAttribute("src"); av.load(); } catch (e) {}
+          }
+          ov.classList.remove("active");
+          ov.innerHTML = "";
+        }
+      }
+
+      function shouldShowPlayer1Ad(item, playbackKey) {
+        if (!item || isExtOnlyItem(item) || getEffectivePlayerSource(item) !== "p1") return false;
+        const ad = state.ad;
+        if (!ad || !ad.enabled || !ad.url) return false;
+        if (state.adFinishedKeys && state.adFinishedKeys[playbackKey]) return false;
+        const isAnime = String(item.type || "").toLowerCase() === "аниме" || String(item.source || "").toLowerCase() === "aniliberty";
+        const tgt = String(ad.target || "anime");
+        if (tgt === "anime" && !isAnime) return false;
+        if (tgt === "own" && isAnime) return false;
+        const cd = Number(ad.cooldown_min) || 0;
+        if (cd > 0) {
+          try {
+            const last = Number(localStorage.getItem("kino_ad_last_ts") || 0);
+            if (last > 0 && (Date.now() - last) < cd * 60000) return false;
+          } catch (e) {}
+        }
+        return true;
+      }
+
+      function startPlayer1Ad(item, streamUrl, playbackKey) {
+        const ov = document.getElementById("adOverlay");
+        const ad = state.ad;
+        if (!ov || !ad || !ad.url) return false;
+        clearAdPlaybackState();
+        const mainVideo = document.getElementById("videoPlayer");
+        if (mainVideo) { try { mainVideo.pause(); } catch (e) {} }
+        hidePlayerOverlay();
+        state.playingAd = true;
+
+        const av = document.createElement("video");
+        av.playsInline = true;
+        av.setAttribute("webkit-playsinline", "true");
+        av.preload = "auto";
+        av.src = normalizeStreamUrl(ad.url);
+        ov.appendChild(av);
+
+        const top = document.createElement("div");
+        top.className = "ad-ov-top";
+        const badge = document.createElement("span");
+        badge.className = "ad-ov-badge";
+        badge.textContent = "Реклама";
+        const muteBtn = document.createElement("button");
+        muteBtn.type = "button";
+        muteBtn.className = "ad-ov-mute";
+        muteBtn.textContent = "🔊";
+        top.appendChild(badge);
+        top.appendChild(muteBtn);
+        ov.appendChild(top);
+
+        const btm = document.createElement("div");
+        btm.className = "ad-ov-bottom";
+        const info = document.createElement("div");
+        info.className = "ad-ov-info";
+        if (ad.title) {
+          const tEl = document.createElement("div");
+          tEl.className = "ad-ov-title";
+          tEl.textContent = String(ad.title);
+          info.appendChild(tEl);
+        }
+        if (ad.description) {
+          const dEl = document.createElement("div");
+          dEl.className = "ad-ov-desc";
+          dEl.textContent = String(ad.description);
+          info.appendChild(dEl);
+        }
+        const safeLink = sanitizeHttpsUrl(ad.link_url);
+        if (safeLink) {
+          const cta = document.createElement("a");
+          cta.className = "ad-ov-cta";
+          cta.href = safeLink;
+          cta.target = "_blank";
+          cta.rel = "noopener noreferrer";
+          cta.textContent = String(ad.cta_text || "Перейти") + " ↗";
+          cta.addEventListener("click", function () { sendAdEvent("click"); });
+          info.appendChild(cta);
+        }
+        const skipBtn = document.createElement("button");
+        skipBtn.type = "button";
+        skipBtn.className = "ad-ov-skip";
+        let rem = Math.max(0, Number(ad.skip_after) || 0);
+        if (rem > 0) {
+          skipBtn.disabled = true;
+          skipBtn.textContent = "Пропустить через " + rem + " сек.";
+        } else {
+          skipBtn.textContent = "Пропустить ›";
+        }
+        btm.appendChild(info);
+        btm.appendChild(skipBtn);
+        ov.appendChild(btm);
+
+        const prog = document.createElement("div");
+        prog.className = "ad-ov-prog";
+        const fill = document.createElement("div");
+        fill.className = "ad-ov-prog-fill";
+        prog.appendChild(fill);
+        ov.appendChild(prog);
+        ov.classList.add("active");
+
+        let finished = false;
+        function finishAd(wasSkip) {
+          if (finished) return;
+          finished = true;
+          if (!state.adFinishedKeys) state.adFinishedKeys = {};
+          state.adFinishedKeys[playbackKey] = true;
+          try { localStorage.setItem("kino_ad_last_ts", String(Date.now())); } catch (e) {}
+          if (wasSkip) sendAdEvent("skip");
+          clearAdPlaybackState();
+          state.skipIntroOnce = true;
+          if (state.detailStageMode === "player" && state.selectedItem && state.selectedItem.bot_id === item.bot_id) {
+            renderDetail(true);
+          }
+        }
+        function startCountdown() {
+          if (_adTimer || rem <= 0) return;
+          _adTimer = setInterval(function () {
+            rem -= 1;
+            if (rem <= 0) {
+              clearInterval(_adTimer);
+              _adTimer = null;
+              skipBtn.disabled = false;
+              skipBtn.textContent = "Пропустить ›";
+            } else {
+              skipBtn.textContent = "Пропустить через " + rem + " сек.";
+            }
+          }, 1000);
+        }
+        muteBtn.addEventListener("click", function () {
+          av.muted = !av.muted;
+          muteBtn.textContent = av.muted ? "🔇" : "🔊";
+        });
+        skipBtn.addEventListener("click", function () {
+          if (!skipBtn.disabled) finishAd(true);
+        });
+        av.addEventListener("ended", function () { finishAd(false); });
+        av.addEventListener("error", function () { finishAd(false); });
+        av.addEventListener("timeupdate", function () {
+          if (av.duration > 0) fill.style.width = Math.min(100, (av.currentTime / av.duration) * 100) + "%";
+        });
+        av.addEventListener("playing", function () {
+          if (_adWatchdog) { clearTimeout(_adWatchdog); _adWatchdog = null; }
+          sendAdEvent("view");
+          startCountdown();
+        });
+        _adWatchdog = setTimeout(function () {
+          if (av.readyState < 2) finishAd(false);
+        }, 7000);
+        const p = av.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(function () {
+            av.muted = true;
+            muteBtn.textContent = "🔇";
+            const p2 = av.play();
+            if (p2 && typeof p2.catch === "function") p2.catch(function () { finishAd(false); });
+          });
+        }
+        return true;
+      }
+
       function clearIntroPlaybackState() {
         clearMediaWatchdogs();
+        clearAdPlaybackState();
         state.playingIntro = false;
         state.pendingMainPlayback = null;
         setIntroUiVisible(false);
@@ -13150,6 +13364,10 @@
             return;
           }
           const playbackKey = String(item.bot_id || "") + "::" + streamUrl;
+          if (autoplay && !canResume && shouldShowPlayer1Ad(item, playbackKey)) {
+            if (state.playingAd) return;
+            if (startPlayer1Ad(item, streamUrl, playbackKey)) return;
+          }
           const introUrl = (state.intro && state.intro.enabled && state.intro.url)
             ? normalizeStreamUrl(state.intro.url)
             : "";
@@ -13830,6 +14048,7 @@
           state.tmdbEnabled = Boolean(data.tmdb_enabled);
           state.omdbEnabled = Boolean(data.omdb_enabled);
           state.intro = (data.intro && data.intro.enabled && data.intro.url) ? data.intro : null;
+          state.ad = (data.ad && data.ad.enabled && data.ad.url) ? data.ad : null;
           const freshItems = Array.isArray(data.items) ? data.items : [];
           state.items = freshItems;
           state.loaded = true;
