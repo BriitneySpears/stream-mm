@@ -937,28 +937,86 @@ def render_detail_page(
       }});
     }}
   }}
-  function scanSdk(){{
-    try {{
-      if (window.rendexSDK && typeof window.rendexSDK.init === "function") {{ window.rendexSDK.init(); return; }}
-    }} catch(e){{}}
-    document.querySelectorAll('script[data-ext-s="1"]').forEach(function(el){{ el.remove(); }});
-    var sc = document.createElement("script");
-    sc.src = "https://graphicslab.io/sdk/v2/rendex-sdk.min.js";
-    sc.async = true; sc.dataset.extS = "1";
-    sc.onerror = function(){{
-      var sc2 = document.createElement("script");
-      sc2.src = "https://alt.graphicslab.io/sdk/v2/rendex-sdk.min.js";
-      sc2.async = true; sc2.dataset.extS = "1";
-      document.head.appendChild(sc2);
+  var sdkState = "idle";
+  var sdkCbs = [];
+  var p2Watchdog = null;
+  var p2MountedKey = "";
+  var p2FallbackTried = false;
+  var userPickedEp = false;
+  function getSdk(){{
+    return (window.rendexSDK && typeof window.rendexSDK.init === "function")
+      ? window.rendexSDK
+      : ((window.RendexSDK && typeof window.RendexSDK.init === "function") ? window.RendexSDK : null);
+  }}
+  function flushSdkCbs(ok){{
+    var list = sdkCbs.slice();
+    sdkCbs = [];
+    list.forEach(function(fn){{ try {{ fn(ok); }} catch(e){{}} }});
+  }}
+  function loadSdk(cb){{
+    if (getSdk()) return cb(true);
+    sdkCbs.push(cb);
+    if (sdkState === "loading") return;
+    sdkState = "loading";
+    var urls = [
+      "https://graphicslab.io/sdk/v2/rendex-sdk.min.js",
+      "https://alt.graphicslab.io/sdk/v2/rendex-sdk.min.js"
+    ];
+    var idx = 0;
+    function tryNext(){{
+      if (getSdk()) {{ sdkState = "ready"; flushSdkCbs(true); return; }}
+      if (idx >= urls.length) {{ sdkState = "failed"; flushSdkCbs(false); return; }}
+      var sc = document.createElement("script");
+      sc.src = urls[idx++];
+      sc.async = true;
+      sc.dataset.extS = "1";
+      sc.onload = function(){{
+        if (getSdk()) {{ sdkState = "ready"; flushSdkCbs(true); }}
+        else {{ setTimeout(function(){{ if (getSdk()) {{ sdkState = "ready"; flushSdkCbs(true); }} else {{ tryNext(); }} }}, 250); }}
+      }};
+      sc.onerror = function(){{ tryNext(); }};
+      document.head.appendChild(sc);
+    }}
+    tryNext();
+  }}
+  function clearP2Watchdog(){{
+    if (p2Watchdog) {{ clearTimeout(p2Watchdog); p2Watchdog = null; }}
+  }}
+  function showP2Fallback(msg){{
+    if (mode !== "p2") return;
+    clearP2Watchdog();
+    if (!p2FallbackTried && !CFG.isExtOnly && CFG.p1Url) {{
+      p2FallbackTried = true;
+      setMode("p1");
+      return;
+    }}
+    box.innerHTML = "";
+    var wrap = document.createElement("div");
+    wrap.className = "player-msg";
+    wrap.style.flexDirection = "column";
+    wrap.style.gap = "10px";
+    var txt = document.createElement("div");
+    txt.textContent = msg || "Плеер временно не загрузился";
+    wrap.appendChild(txt);
+    var retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "p-btn";
+    retry.textContent = "Попробовать снова";
+    retry.onclick = function(){{
+      if (sdkState === "failed") sdkState = "idle";
+      p2MountedKey = "";
+      mountP2(false);
     }};
-    document.head.appendChild(sc);
+    wrap.appendChild(retry);
+    box.appendChild(wrap);
   }}
   function mountP2(afterResolve){{
-    cleanBox();
     var a = CFG.alt;
-    if (!a) {{ box.innerHTML = '<div class="player-msg">Плеер недоступен</div>'; return; }}
+    if (!a) {{ showP2Fallback("Плеер недоступен"); return; }}
     var hasExact = Boolean(a.iframe_url || (a.embed_type && a.embed_id));
     if (!hasExact && !afterResolve && (CFG.kpId || CFG.imdbId)) {{
+      cleanBox();
+      p2MountedKey = "";
       box.innerHTML = '<div class="player-msg">Загрузка...</div>';
       var q = new URLSearchParams();
       if (CFG.kpId) q.set("kp_id", String(CFG.kpId));
@@ -969,26 +1027,46 @@ def render_detail_page(
       }}).catch(function(){{ if (mode === "p2") mountP2(true); }});
       return;
     }}
-    if (a.iframe_url && /^https:\\/\\//i.test(a.iframe_url)) {{
+    var dt = a.embed_type || a.data_type || "";
+    var di = a.embed_id || a.data_id || "";
+    var pubId = String(a.publisher_id || "").replace(/\\D/g, "");
+    var hasInsCfg = Boolean(pubId && dt && di);
+    var hasIframe = Boolean(a.iframe_url && /^https:\\/\\//i.test(a.iframe_url));
+    var useInsForControls = hasInsCfg && Boolean(curVo || (CFG.isSerial && userPickedEp));
+    var useIframe = hasIframe && !useInsForControls;
+    var hidePl = (!CFG.isSerial || extSeasons.length > 0 || CFG.nativeSeasons.length > 0) ? "1" : "0";
+    var nextKey = useIframe
+      ? ("ifr|" + a.iframe_url)
+      : ("ins|" + pubId + "|" + dt + "|" + di + "|" + hidePl + "|" + (CFG.isSerial ? (curS + "|" + curE) : "0") + "|" + curVo);
+    if (p2MountedKey === nextKey && box.querySelector("iframe,ins")) return;
+
+    cleanBox();
+    clearP2Watchdog();
+    p2MountedKey = nextKey;
+
+    if (useIframe) {{
       var f = document.createElement("iframe");
       f.src = a.iframe_url;
       f.setAttribute("allow", "autoplay; fullscreen; encrypted-media; picture-in-picture");
       f.setAttribute("allowfullscreen", "true");
       f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+      f.setAttribute("loading", "eager");
       box.appendChild(f);
       return;
     }}
-    var dt = a.embed_type || a.data_type || "";
-    var di = a.embed_id || a.data_id || "";
+    if (!hasInsCfg) {{
+      showP2Fallback("Источник видео не найден");
+      return;
+    }}
     var ins = document.createElement("ins");
-    ins.setAttribute("data-publisher-id", String(a.publisher_id || "").replace(/\\D/g, ""));
+    ins.setAttribute("data-publisher-id", pubId);
     ins.setAttribute("data-type", dt);
     ins.setAttribute("data-id", di);
     ins.setAttribute("data-design", "5");
     ins.setAttribute("data-color1", "#c2255c");
     ins.setAttribute("data-width", "100%");
     ins.setAttribute("data-height", "100%");
-    if (!CFG.isSerial || extSeasons.length > 0 || CFG.nativeSeasons.length > 0) ins.setAttribute("data-hideplaylist", "1");
+    if (hidePl === "1") ins.setAttribute("data-hideplaylist", "1");
     if (CFG.isSerial) {{
       ins.setAttribute("data-season", String(curS));
       ins.setAttribute("data-episodes", String(curE));
@@ -997,8 +1075,25 @@ def render_detail_page(
     if (CFG.poster) ins.setAttribute("data-poster", CFG.poster);
     box.appendChild(ins);
     if (!sdkLoaded) {{ sdkLoaded = true; }}
-    scanSdk();
-    setTimeout(function(){{ if (mode === "p2" && !box.querySelector("iframe")) scanSdk(); }}, 900);
+    loadSdk(function(ok){{
+      if (mode !== "p2" || p2MountedKey !== nextKey) return;
+      if (!ok) {{ showP2Fallback("Не удалось загрузить плеер (возможно, блокировщик рекламы)"); return; }}
+      var sdk = getSdk();
+      if (sdk) {{
+        try {{ sdk.init(); }} catch(e){{}}
+      }}
+    }});
+    p2Watchdog = setTimeout(function(){{
+      if (mode === "p2" && p2MountedKey === nextKey && !box.querySelector("iframe")) {{
+        var sdk = getSdk();
+        if (sdk) {{ try {{ sdk.init(); }} catch(e){{}} }}
+        setTimeout(function(){{
+          if (mode === "p2" && p2MountedKey === nextKey && !box.querySelector("iframe")) {{
+            showP2Fallback("Плеер не отвечает");
+          }}
+        }}, 2500);
+      }}
+    }}, 3000);
   }}
   function renderExtEpisodes(){{
     if (!epsBox || !extSeasons.length || mode !== "p2") return;
@@ -1022,10 +1117,10 @@ def render_detail_page(
     html += '</div>';
     epsBox.innerHTML = html;
     epsBox.querySelectorAll("[data-xs]").forEach(function(b){{
-      b.onclick = function(){{ curS = Number(b.getAttribute("data-xs")) || 1; curE = 1; renderExtEpisodes(); mountP2(true); }};
+      b.onclick = function(){{ userPickedEp = true; curS = Number(b.getAttribute("data-xs")) || 1; curE = 1; renderExtEpisodes(); mountP2(true); }};
     }});
     epsBox.querySelectorAll("[data-xe]").forEach(function(b){{
-      b.onclick = function(){{ curE = Number(b.getAttribute("data-xe")) || 1; renderExtEpisodes(); mountP2(true); }};
+      b.onclick = function(){{ userPickedEp = true; curE = Number(b.getAttribute("data-xe")) || 1; renderExtEpisodes(); mountP2(true); }};
     }});
   }}
   function renderVo(){{
@@ -1053,19 +1148,24 @@ def render_detail_page(
     if (CFG.isSerial) q.set("media_type", "serial");
     fetch("/api/ext/meta?" + q.toString()).then(function(r){{ return r.ok ? r.json() : null; }}).then(function(d){{
       if (!d) return;
+      var hadSeasons = extSeasons.length > 0;
       if (Array.isArray(d.seasons) && d.seasons.length) extSeasons = d.seasons;
       if (Array.isArray(d.voiceovers) && d.voiceovers.length) extVoList = d.voiceovers;
       renderVo();
-      if (extSeasons.length && mode === "p2") {{ renderExtEpisodes(); mountP2(true); }}
+      if (extSeasons.length && mode === "p2") {{
+        renderExtEpisodes();
+        if (!hadSeasons && !box.querySelector("iframe")) mountP2(true);
+      }}
     }}).catch(function(){{}});
   }}
   function setMode(next){{
     mode = next;
+    clearP2Watchdog();
     if (btn1) btn1.classList.toggle("active", mode === "p1");
     if (btn2) btn2.classList.toggle("active", mode === "p2");
     renderVo();
-    if (mode === "p2") {{ fetchMeta(); mountP2(false); }}
-    else {{ mountP1(CFG.p1Url); }}
+    if (mode === "p2") {{ p2MountedKey = ""; fetchMeta(); mountP2(false); }}
+    else {{ p2MountedKey = ""; mountP1(CFG.p1Url); }}
   }}
     if (btn1) btn1.onclick = function(){{ setMode("p1"); }};
   if (btn2) btn2.onclick = function(){{ setMode("p2"); }};

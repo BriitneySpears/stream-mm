@@ -16150,7 +16150,7 @@ def _lite_iso_to_ts(raw_iso: Any) -> int:
 
 
 def _lite_norm_title(val: Any) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^a-zа-яё0-9]+", " ", str(val or "").strip().lower())).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-zа-я0-9]+", " ", str(val or "").strip().lower().replace("ё", "е"))).strip()
 
 
 def _get_lite_full_index() -> dict[str, Any]:
@@ -16673,33 +16673,95 @@ async def handle_lite_listing(
             seen_ids: set[str] = set()
             seen_kp: set[int] = set()
             seen_imdb: set[str] = set()
+            seen_ty: set[tuple[str, int]] = set()
             kp_q = parse_kp_id(query)
             im_q = parse_imdb_id(query)
-            for it in own_items:
-                t1 = str(it.get("title") or "").lower()
-                t2 = str(it.get("original_title") or "").lower()
-                yr = str(it.get("year") or "")
-                kp_it = it.get("kp_id")
-                im_it = str(it.get("imdb_id") or "").lower()
-                matched = False
+            norm_q = _lite_norm_title(query)
+            q_tokens = [t for t in norm_q.split(" ") if t]
+            q_year = int(norm_q) if (len(q_tokens) == 1 and norm_q.isdigit() and 1900 <= int(norm_q) <= 2100) else None
+            scored_hits: list[tuple[int, int, float, int, dict[str, Any]]] = []
+
+            def _score_search_item(it_obj: dict[str, Any]) -> int:
+                kp_it = it_obj.get("kp_id")
+                im_it = str(it_obj.get("imdb_id") or "").lower()
+                bid_it = str(it_obj.get("bot_id") or "").lower()
+                code_it = str(it_obj.get("code") or "").lower()
                 if im_q and im_it == im_q:
-                    matched = True
-                elif kp_q and kp_it and int(kp_it) == kp_q:
-                    matched = True
-                elif q_low in t1 or q_low in t2 or (q_low.isdigit() and q_low == yr):
-                    matched = True
-                if matched:
-                    bid = str(it.get("bot_id") or "")
-                    if bid:
-                        seen_ids.add(bid)
-                    if kp_it:
-                        try:
-                            seen_kp.add(int(kp_it))
-                        except Exception:
-                            pass
-                    if im_it:
-                        seen_imdb.add(im_it)
-                    filtered.append(it)
+                    return 6
+                if kp_q and kp_it and int(kp_it) == kp_q:
+                    return 6
+                if norm_q and (bid_it == q_low or code_it == q_low):
+                    return 5
+                yr_val = it_obj.get("year")
+                if q_year is not None and yr_val and str(yr_val) == str(q_year):
+                    return 3
+                if not norm_q:
+                    return 0
+                nt1 = _lite_norm_title(it_obj.get("title"))
+                nt2 = _lite_norm_title(it_obj.get("original_title"))
+                best = 0
+                for nt in (nt1, nt2):
+                    if not nt:
+                        continue
+                    if nt == norm_q:
+                        return 5
+                    if nt.startswith(norm_q):
+                        best = max(best, 4)
+                    elif norm_q in nt:
+                        best = max(best, 3)
+                    elif q_tokens and all(tok in nt for tok in q_tokens):
+                        best = max(best, 2)
+                if best > 0:
+                    return best
+                if q_tokens:
+                    extra_parts = [nt1, nt2, str(yr_val or "")]
+                    extra_parts.extend(_lite_norm_title(g) for g in (it_obj.get("genres") or []))
+                    if it_obj.get("director"):
+                        extra_parts.append(_lite_norm_title(it_obj.get("director")))
+                    for c_obj in (it_obj.get("cast") or [])[:12]:
+                        if isinstance(c_obj, dict) and c_obj.get("name"):
+                            extra_parts.append(_lite_norm_title(c_obj.get("name")))
+                    hay = " ".join(p for p in extra_parts if p)
+                    if all(tok in hay for tok in q_tokens):
+                        return 1
+                return 0
+
+            def _item_sort_meta(it_obj: dict[str, Any], rel_score: int) -> tuple[int, int, float, int, dict[str, Any]]:
+                has_p = 1 if str(it_obj.get("poster") or "").startswith(("https://", "http://", "//")) else 0
+                r_raw = it_obj.get("rating_kp") or it_obj.get("rating_imdb") or it_obj.get("rating_tmdb") or 0
+                try:
+                    r_val = float(r_raw)
+                except (TypeError, ValueError):
+                    r_val = 0.0
+                try:
+                    y_val = int(it_obj.get("year") or 0)
+                except (TypeError, ValueError):
+                    y_val = 0
+                return (rel_score, has_p, r_val, y_val, it_obj)
+
+            for it in own_items:
+                rel = _score_search_item(it)
+                if rel <= 0:
+                    continue
+                bid = str(it.get("bot_id") or "")
+                if bid:
+                    seen_ids.add(bid)
+                kp_it = it.get("kp_id")
+                if kp_it:
+                    try:
+                        seen_kp.add(int(kp_it))
+                    except Exception:
+                        pass
+                im_it = str(it.get("imdb_id") or "").lower()
+                if im_it:
+                    seen_imdb.add(im_it)
+                yr_it = it.get("year")
+                if isinstance(yr_it, int) and 1900 <= yr_it <= 2100:
+                    for tk in (_lite_norm_title(it.get("title")), _lite_norm_title(it.get("original_title"))):
+                        if tk:
+                            seen_ty.add((tk, yr_it))
+                scored_hits.append(_item_sort_meta(it, rel))
+
             if vibix_mgr.enabled and len(query) >= 2:
                 try:
                     ext_hits = vibix_mgr.search_local(query, limit=100)
@@ -16710,15 +16772,27 @@ async def handle_lite_listing(
                             continue
                         if h_im and h_im in seen_imdb:
                             continue
+                        h_yr = hit.get("year")
+                        if isinstance(h_yr, int) and 1900 <= h_yr <= 2100:
+                            dup_ty = False
+                            for tk in (_lite_norm_title(hit.get("title")), _lite_norm_title(hit.get("original_title"))):
+                                if tk and (tk, h_yr) in seen_ty:
+                                    dup_ty = True
+                                    break
+                            if dup_ty:
+                                continue
                         if is_purged_media(s_key=str(hit.get("bot_id") or ""), kp_id=h_kp, imdb_id=hit.get("imdb_id")):
                             continue
                         bid = str(hit.get("bot_id") or "")
                         if bid and bid not in seen_ids:
                             seen_ids.add(bid)
-                            filtered.append(hit)
+                            rel_h = _score_search_item(hit) or 1
+                            scored_hits.append(_item_sort_meta(hit, rel_h))
                 except Exception:
                     pass
-            filtered.sort(key=lambda x: (0 if str(x.get("poster") or "").startswith(("https://", "http://", "//")) else 1))
+
+            scored_hits.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3]))
+            filtered = [x[4] for x in scored_hits]
         heading = f"Поиск: «{query}»" if query else "Поиск по каталогу"
         page_title = f"Поиск: {query} — Kino+" if query else "Поиск — Kino+"
         desc = "Быстрый поиск по фильмам, сериалам, аниме, Кинопоиск ID и IMDb."
@@ -17049,6 +17123,9 @@ async def handle_miniapp_catalog(request):
     else:
         all_items = _build_site_catalog_items(include_unbound=True, type_filter=type_filter)
         if search_q:
+            norm_sq = _lite_norm_title(search_q)
+            sq_tokens = [t for t in norm_sq.split(" ") if t]
+
             def _matches_q(it: dict[str, Any]) -> bool:
                 cast_txt = " ".join(str(c.get("name") or "") for c in (it.get("cast") or []))
                 tid = it.get("tmdb_id")
@@ -17069,7 +17146,12 @@ async def handle_miniapp_catalog(request):
                         cast_txt,
                     ]
                 ).lower()
-                return search_q in hay
+                if search_q in hay:
+                    return True
+                if not sq_tokens:
+                    return False
+                hay_norm = _lite_norm_title(hay)
+                return all(tok in hay_norm for tok in sq_tokens)
 
             all_items = [it for it in all_items if _matches_q(it)]
         raw_bytes = json.dumps(

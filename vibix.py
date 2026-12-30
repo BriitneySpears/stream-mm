@@ -345,13 +345,47 @@ def _parse_serial_seasons_payload(raw_data: Any) -> tuple[list[dict[str, Any]], 
         bucket = season_map.setdefault(int(s_num), set())
         bucket.update(int(x) for x in ep_nums if 1 <= int(x) <= 2000)
 
-    def _walk_seasons(obj: Any) -> None:
+    def _extract_first_num(raw_text: Any) -> int | None:
+        m = re.search(r"(\d{1,4})", str(raw_text or ""))
+        if not m:
+            return None
+        val = int(m.group(1))
+        return val if val > 0 else None
+
+    def _parse_series_list(raw_series: Any) -> list[int]:
+        if not isinstance(raw_series, list):
+            return _normalize_episode_numbers(raw_series)
+        eps: set[int] = set()
+        for idx, el in enumerate(raw_series, start=1):
+            if isinstance(el, dict):
+                en = _parse_int(el.get("episode") or el.get("number") or el.get("ep") or el.get("episode_number"))
+                if not en:
+                    en = _extract_first_num(el.get("name") or el.get("title"))
+                if not en:
+                    en = idx
+                if 1 <= en <= 2000:
+                    eps.add(en)
+            else:
+                en = _parse_int(el) or _extract_first_num(el) or idx
+                if 1 <= en <= 2000:
+                    eps.add(en)
+        return sorted(eps)
+
+    def _walk_seasons(obj: Any, fallback_idx: int = 1) -> None:
         if isinstance(obj, dict):
             # Case: {"seasons": ...}
             if "seasons" in obj and obj["seasons"] is not None:
                 _walk_seasons(obj["seasons"])
                 if season_map:
                     return
+            # Case (Swagger): {"name": "Сезон 1", "series": [{"id": 100, "name": "Серия 1"}]}
+            if "series" in obj and obj["series"] is not None:
+                s_cand = _parse_int(obj.get("season") if obj.get("season") is not None else obj.get("number") or obj.get("season_number"))
+                if not s_cand:
+                    s_cand = _extract_first_num(obj.get("name") or obj.get("title")) or fallback_idx
+                ep_nums = _parse_series_list(obj.get("series"))
+                _add_season_eps(s_cand, ep_nums)
+                return
             # Case: {"season": 1, "episodes": ...} or {"number": 1, "episodes_count": 8}
             s_cand = _parse_int(obj.get("season") if obj.get("season") is not None else obj.get("number") or obj.get("season_number"))
             if s_cand is not None:
@@ -378,11 +412,14 @@ def _parse_serial_seasons_payload(raw_data: Any) -> tuple[list[dict[str, Any]], 
                     sn = _parse_int(k)
                     v = obj[k]
                     if isinstance(v, dict):
-                        ep_f = v.get("episodes") if v.get("episodes") is not None else v.get("episodes_count") or v.get("count")
-                        if ep_f is not None:
-                            _add_season_eps(sn, _normalize_episode_numbers(ep_f))
+                        if "series" in v and v["series"] is not None:
+                            _add_season_eps(sn, _parse_series_list(v["series"]))
                         else:
-                            _add_season_eps(sn, _normalize_episode_numbers(v))
+                            ep_f = v.get("episodes") if v.get("episodes") is not None else v.get("episodes_count") or v.get("count")
+                            if ep_f is not None:
+                                _add_season_eps(sn, _normalize_episode_numbers(ep_f))
+                            else:
+                                _add_season_eps(sn, _normalize_episode_numbers(v))
                     else:
                         _add_season_eps(sn, _normalize_episode_numbers(v))
                 if season_map:
@@ -398,9 +435,9 @@ def _parse_serial_seasons_payload(raw_data: Any) -> tuple[list[dict[str, Any]], 
             if "data" in obj and obj["data"] is not None:
                 _walk_seasons(obj["data"])
         elif isinstance(obj, list):
-            for el in obj:
+            for idx, el in enumerate(obj, start=1):
                 if isinstance(el, dict):
-                    _walk_seasons(el)
+                    _walk_seasons(el, fallback_idx=idx)
 
     _walk_seasons(raw_data)
 
@@ -1477,29 +1514,76 @@ class VibixManager:
         kp_q = _parse_int(q[2:] if q_low.startswith("kp") else q)
         imdb_q = _normalize_imdb(q)
 
-        params: list[Any] = []
-        where_parts = ["is_anime = 0"]
-        if imdb_q:
-            where_parts.append("imdb_id = ?")
-            params.append(imdb_q)
-        elif kp_q and (q_low.startswith("kp") or q.isdigit()):
-            where_parts.append("kp_id = ?")
-            params.append(kp_q)
-        else:
-            like = f"%{q}%"
-            where_parts.append("(title LIKE ? OR title_rus LIKE ? OR title_eng LIKE ?)")
-            params.extend([like, like, like])
+        is_explicit_kp = q_low.startswith("kp") and kp_q is not None
+        is_year_only = q.isdigit() and len(q) == 4 and _parse_year(q) is not None
 
-        sql = f"""
-            SELECT * FROM vibix_videos
-            WHERE {' AND '.join(where_parts)}
-            ORDER BY updated_ts DESC, vibix_id DESC
-            LIMIT ?
-        """
-        params.append(lim)
-        with self._connect() as conn:
-            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
-        return [self._row_to_site_item(r) for r in rows]
+        if imdb_q or is_explicit_kp or (kp_q and q.isdigit() and not is_year_only):
+            params: list[Any] = []
+            where_parts = ["is_anime = 0"]
+            if imdb_q:
+                where_parts.append("imdb_id = ?")
+                params.append(imdb_q)
+            else:
+                where_parts.append("kp_id = ?")
+                params.append(kp_q)
+            sql = f"""
+                SELECT * FROM vibix_videos
+                WHERE {' AND '.join(where_parts)}
+                ORDER BY updated_ts DESC, vibix_id DESC
+                LIMIT ?
+            """
+            params.append(lim)
+            with self._connect() as conn:
+                rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            return [self._row_to_site_item(r) for r in rows]
+
+        norm_q = _normalize_title(q)
+        if not norm_q:
+            return []
+        tokens = [t for t in norm_q.split(" ") if t]
+        if not tokens:
+            return []
+        year_q = _parse_year(norm_q) if len(tokens) == 1 and norm_q.isdigit() else None
+
+        self._ensure_index()
+        scored: list[tuple[int, int, int, int, int]] = []
+        for row_t in self._idx_full_summary:
+            vid, _mtype, row_kp, _im, yr, has_poster_b, norm_titles, genres_t, _slug, _lm, ts = row_t
+            if year_q is not None:
+                if yr == year_q or (kp_q is not None and row_kp == kp_q):
+                    scored.append((2 if row_kp == kp_q else 1, 1 if has_poster_b else 0, int(yr or 0), int(ts or 0), int(vid)))
+                continue
+
+            best_rank = 0
+            for nt in norm_titles:
+                if nt == norm_q:
+                    best_rank = 4
+                    break
+                if nt.startswith(norm_q):
+                    best_rank = max(best_rank, 3)
+                elif norm_q in nt:
+                    best_rank = max(best_rank, 2)
+                elif all(tok in nt for tok in tokens):
+                    best_rank = max(best_rank, 1)
+
+            if best_rank == 0 and len(tokens) > 1:
+                hay_parts = list(norm_titles)
+                if yr:
+                    hay_parts.append(str(yr))
+                if genres_t:
+                    hay_parts.extend(_normalize_title(g) for g in genres_t)
+                hay = " ".join(p for p in hay_parts if p)
+                if all(tok in hay for tok in tokens):
+                    best_rank = 1
+
+            if best_rank > 0:
+                scored.append((best_rank, 1 if has_poster_b else 0, int(yr or 0), int(ts or 0), int(vid)))
+
+        if not scored:
+            return []
+        scored.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3]))
+        top_ids = [x[4] for x in scored[:lim]]
+        return self.get_items_by_ids(top_ids)
 
     def lookup_local_by_ids(self, *, kp_id: int | None = None, imdb_id: str | None = None) -> dict[str, Any] | None:
         if not self._enabled:
@@ -1571,6 +1655,10 @@ class VibixManager:
         if not norm or norm["is_anime"]:
             self._resolve_miss_ts[cache_key] = now
             return None
+
+        title_vos = _parse_voiceovers_payload(raw_obj.get("voiceovers"))
+        if title_vos:
+            self._serial_cache_set(f"vo:{cache_key}", {"voiceovers": title_vos})
 
         self._upsert_rows([norm])
         self._bump_version()
@@ -1701,6 +1789,57 @@ class VibixManager:
         self._serial_cache_set(cache_key, payload)
         return payload
 
+    async def get_title_voiceovers(
+        self,
+        *,
+        kp_id: int | None = None,
+        imdb_id: str | None = None,
+        allow_live: bool = True,
+    ) -> list[dict[str, str]]:
+        """Fetch and cache exact voiceovers for one title from /videos/{kp|imdb}/{id}."""
+        if not self._enabled:
+            return []
+        kp_val = _parse_int(kp_id)
+        im_val = _normalize_imdb(imdb_id)
+        if not kp_val and not im_val:
+            return []
+        cache_key = f"vo:kp:{kp_val}" if kp_val else f"vo:im:{im_val}"
+        cached, cached_ts = self._serial_cache_get(cache_key)
+        now = time.time()
+        if cached is not None and (now - cached_ts) < SERIAL_INFO_CACHE_TTL_SEC:
+            vos = cached.get("voiceovers")
+            return list(vos) if isinstance(vos, list) else []
+
+        if not allow_live or not self._api_key:
+            vos = cached.get("voiceovers") if cached else None
+            return list(vos) if isinstance(vos, list) else []
+
+        miss_ts = self._serial_miss_ts.get(cache_key, 0.0)
+        if miss_ts and (time.monotonic() - miss_ts) < SERIAL_MISS_CACHE_TTL_SEC:
+            vos = cached.get("voiceovers") if cached else None
+            return list(vos) if isinstance(vos, list) else []
+
+        path = f"/api/v1/publisher/videos/kp/{kp_val}" if kp_val else f"/api/v1/publisher/videos/imdb/{im_val}"
+        data, status, _ = await self._api_get(path, retries=2)
+        if not data or status != 200:
+            self._serial_miss_ts[cache_key] = time.monotonic()
+            vos = cached.get("voiceovers") if cached else None
+            return list(vos) if isinstance(vos, list) else []
+
+        raw_obj = data.get("data") if isinstance(data.get("data"), dict) else data
+        if isinstance(raw_obj, dict) and _parse_int(raw_obj.get("id")):
+            norm = self._normalize_video_row(raw_obj, self._anime_category_ids)
+            if norm and not norm["is_anime"]:
+                self._upsert_rows([norm])
+                self._bump_version()
+            vos = _parse_voiceovers_payload(raw_obj.get("voiceovers"))
+            if vos:
+                self._serial_cache_set(cache_key, {"voiceovers": vos})
+                return vos
+
+        self._serial_miss_ts[cache_key] = time.monotonic()
+        return []
+
     async def get_ext_meta(
         self,
         *,
@@ -1722,23 +1861,32 @@ class VibixManager:
             im_val = _normalize_imdb(local_row.get("imdb_id"))
 
         mt = _normalize_media_type(media_type or (local_row.get("media_type") if local_row else None))
-        all_vo = await self.get_voiceovers(allow_live=allow_live)
 
+        title_vos: list[dict[str, str]] = []
         seasons: list[dict[str, Any]] = []
         vo_ids: list[str] = []
+
+        if kp_val or im_val:
+            title_vos = await self.get_title_voiceovers(kp_id=kp_val, imdb_id=im_val, allow_live=allow_live)
         if mt == "serial" and (kp_val or im_val):
             s_info = await self.get_serial_info(kp_id=kp_val, imdb_id=im_val, allow_live=allow_live)
             seasons = s_info.get("seasons") or []
             vo_ids = s_info.get("voiceover_ids") or []
 
-        vo_out = all_vo
+        vo_out: list[dict[str, str]] = []
         vo_filtered = False
-        if vo_ids and all_vo:
-            id_set = {str(x) for x in vo_ids}
-            filtered = [v for v in all_vo if str(v.get("id")) in id_set]
-            if filtered:
-                vo_out = filtered
-                vo_filtered = True
+        if title_vos:
+            vo_out = title_vos
+            vo_filtered = True
+        else:
+            all_vo = await self.get_voiceovers(allow_live=allow_live)
+            vo_out = all_vo
+            if vo_ids and all_vo:
+                id_set = {str(x) for x in vo_ids}
+                filtered = [v for v in all_vo if str(v.get("id")) in id_set]
+                if filtered:
+                    vo_out = filtered
+                    vo_filtered = True
 
         found = bool(seasons or vo_out)
         return {
