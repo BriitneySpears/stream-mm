@@ -67,6 +67,7 @@ from kinopoisk import KinopoiskClient, parse_kp_id
 from omdb import OmdbClient, parse_imdb_id
 from supabase_auth import SESSION_COOKIE_NAME, SESSION_TTL_DAYS, VISITOR_TOKEN_RE, SupabaseAuthManager
 import new_site
+import black_site
 from developer_api import (
     DeveloperAPIManager,
     PLAN_CONFIGS,
@@ -16597,6 +16598,73 @@ async def handle_new_site(request):
     )
 
 
+async def handle_black_site(request):
+    """Serve the Ladybug Season 7 hero, inline multi-season player (kp958607), and footer at /black."""
+    base_url = _request_base_url(request)
+    ladybug_item: dict[str, Any] | None = None
+    allow_seed = True
+    if REQUIRE_AUTH_TO_WATCH:
+        reg_user, _, _ = await _get_authenticated_user(request)
+        allow_seed = reg_user is not None
+    if allow_seed:
+        try:
+            all_items = _build_site_catalog_items(include_unbound=True)
+            best_score = -1
+            for it in all_items:
+                try:
+                    is_exact_kp = int(it.get("kp_id") or 0) == 958607
+                except Exception:
+                    is_exact_kp = False
+                t_cand = f"{it.get('title') or ''} {it.get('original_title') or ''}"
+                if not is_exact_kp and not _is_ladybug_text(t_cand):
+                    continue
+                seasons = it.get("seasons") if isinstance(it.get("seasons"), list) else []
+                ep_count = sum(
+                    len(s.get("episodes") or [])
+                    for s in seasons
+                    if isinstance(s, dict)
+                )
+                score = (100000 if is_exact_kp else 0) + ep_count * 10 + len(seasons) + (50 if it.get("alt_player") else 0)
+                if score > best_score:
+                    best_score = score
+                    ladybug_item = dict(it)
+        except Exception as exc:
+            logger.warning(f"Failed seeding Ladybug item for /black: {exc}")
+        if ladybug_item is None:
+            ladybug_item = {
+                "kp_id": 958607,
+                "title": "Леди Баг и Супер-Кот (2015)",
+                "original_title": "Miraculous: Tales of Ladybug & Cat Noir",
+                "year": 2015,
+            }
+        elif not ladybug_item.get("kp_id"):
+            ladybug_item["kp_id"] = 958607
+        if not ladybug_item.get("alt_player") and vibix_mgr.enabled:
+            try:
+                resolved_alt = await asyncio.wait_for(
+                    vibix_mgr.resolve_by_ids(kp_id=958607, allow_live=True),
+                    timeout=3.0,
+                )
+                if resolved_alt:
+                    ladybug_item["alt_player"] = resolved_alt
+            except Exception as exc:
+                logger.warning(f"Failed pre-resolving Vibix for kp958607 on /black: {exc}")
+    html_text = black_site.render_black_site_html(
+        base_url=base_url,
+        initial_item=ladybug_item,
+    )
+    return web.Response(
+        text=html_text,
+        content_type="text/html",
+        charset="utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+        },
+    )
+
+
 async def handle_lite_listing(
     request,
     *,
@@ -18243,9 +18311,17 @@ def _make_static_asset_handler(filename: str, content_type: str):
 
 
 handle_kino_play_white_asset = _make_static_asset_handler("kino_play_white.png", "image/png")
+handle_kino_logo_white_asset = _make_static_asset_handler("kino_logo_white.png", "image/png")
 handle_kino_play_black_asset = _make_static_asset_handler("kino_play_black.png", "image/png")
 handle_kino_player_css_asset = _make_static_asset_handler("kino_player.css", "text/css")
 handle_kino_player_js_asset = _make_static_asset_handler("kino_player.js", "application/javascript")
+handle_hero_desktop_asset = _make_static_asset_handler("aistudio/IMG_8439_5892e8ef.jpeg", "image/jpeg")
+handle_hero_tablet_asset = _make_static_asset_handler("aistudio/IMG_8440_52f63eaa.jpeg", "image/jpeg")
+handle_hero_mobile_asset = _make_static_asset_handler("aistudio/IMG_8441_a835e2a1.jpeg", "image/jpeg")
+handle_miraculous_logo_asset = _make_static_asset_handler(
+    "aistudio/8b76f73fe75694a0eb8ff7f243c86243fb8993c2f7332484a75c903a1782b01f_7c3f4c65.png",
+    "image/png",
+)
 
 
 async def handle_poster_wall_asset(request):
@@ -19640,6 +19716,8 @@ def create_app():
     app.router.add_get("/new", handle_new_site)
     app.router.add_get("/new/", handle_new_site)
     app.router.add_get("/new/{tail:.*}", handle_new_site)
+    app.router.add_get("/black", handle_black_site)
+    app.router.add_get("/black/", handle_black_site)
     app.router.add_get("/app", handle_miniapp)
     app.router.add_get("/miniapp", handle_miniapp)
     app.router.add_get("/developer", handle_developer_page)
@@ -19659,10 +19737,18 @@ def create_app():
     app.router.add_get("/assets/qr_frame.png", handle_qr_frame_asset)
     app.router.add_get("/assets/poster_wall.jpg", handle_poster_wall_asset)
     app.router.add_get("/assets/kino_logo_light.png", handle_kino_logo_light_asset)
+    app.router.add_get("/assets/kino_logo_white.png", handle_kino_logo_white_asset)
     app.router.add_get("/assets/kino_play_white.png", handle_kino_play_white_asset)
     app.router.add_get("/assets/kino_play_black.png", handle_kino_play_black_asset)
     app.router.add_get("/assets/kino_player.css", handle_kino_player_css_asset)
     app.router.add_get("/assets/kino_player.js", handle_kino_player_js_asset)
+    app.router.add_get("/assets/aistudio/IMG_8439_5892e8ef.jpeg", handle_hero_desktop_asset)
+    app.router.add_get("/assets/aistudio/IMG_8440_52f63eaa.jpeg", handle_hero_tablet_asset)
+    app.router.add_get("/assets/aistudio/IMG_8441_a835e2a1.jpeg", handle_hero_mobile_asset)
+    app.router.add_get(
+        "/assets/aistudio/8b76f73fe75694a0eb8ff7f243c86243fb8993c2f7332484a75c903a1782b01f_7c3f4c65.png",
+        handle_miraculous_logo_asset,
+    )
     for _pwa_route in _PWA_PUBLIC_FILES:
         app.router.add_get(_pwa_route, handle_pwa_public_asset)
     app.router.add_get("/api/catalog", handle_api_catalog)
