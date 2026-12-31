@@ -18368,7 +18368,7 @@ _PWA_PUBLIC_FILES: dict[str, tuple[str, str, str]] = {
     "/assets/liquid-glass/tabbar.js": ("assets/liquid-glass/tabbar.js", "application/javascript", "public, max-age=86400"),
     "/assets/liquid-glass/styles.css": ("assets/liquid-glass/styles.css", "text/css", "public, max-age=604800, immutable"),
     "/assets/liquid-glass/LICENSE": ("assets/liquid-glass/LICENSE", "text/plain; charset=utf-8", "public, max-age=604800"),
-    "/yandex_ff91ae27e4f7571e.html": ("yandex_ff91ae27e4f7571e.html", "text/html; charset=utf-8", "no-cache"),
+    "/yandex_ff91ae27e4f7571e.html": ("yandex_ff91ae27e4f7571e.html", "text/html", "no-cache"),
 }
 _pwa_asset_cache: dict[str, tuple[float, bytes]] = {}
 
@@ -18393,7 +18393,21 @@ async def handle_pwa_public_asset(request):
     headers = {"Cache-Control": cache_hdr}
     if request.path == "/sw.js":
         headers["Service-Worker-Allowed"] = "/"
-    return web.Response(body=data, content_type=ctype, headers=headers)
+    mime_type = ctype
+    charset = None
+    if ";" in ctype:
+        parts = [p.strip() for p in ctype.split(";")]
+        mime_type = parts[0]
+        for p in parts[1:]:
+            if p.lower().startswith("charset="):
+                charset = p.split("=", 1)[1].strip()
+    if charset:
+        headers["Content-Type"] = f"{mime_type}; charset={charset}"
+        return web.Response(body=data, headers=headers)
+    if mime_type == "text/html":
+        headers["Content-Type"] = "text/html; charset=utf-8"
+        return web.Response(body=data, headers=headers)
+    return web.Response(body=data, content_type=mime_type, headers=headers)
 
 
 # =============================================================================
