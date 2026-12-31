@@ -18322,6 +18322,10 @@ handle_miraculous_logo_asset = _make_static_asset_handler(
     "aistudio/8b76f73fe75694a0eb8ff7f243c86243fb8993c2f7332484a75c903a1782b01f_7c3f4c65.png",
     "image/png",
 )
+handle_hero_team_asset = _make_static_asset_handler(
+    "aistudio/IMG_8455_22a8c32c.webp",
+    "image/webp",
+)
 
 
 async def handle_poster_wall_asset(request):
@@ -19748,6 +19752,10 @@ def create_app():
     app.router.add_get(
         "/assets/aistudio/8b76f73fe75694a0eb8ff7f243c86243fb8993c2f7332484a75c903a1782b01f_7c3f4c65.png",
         handle_miraculous_logo_asset,
+    )
+    app.router.add_get(
+        "/assets/aistudio/IMG_8455_22a8c32c.webp",
+        handle_hero_team_asset,
     )
     for _pwa_route in _PWA_PUBLIC_FILES:
         app.router.add_get(_pwa_route, handle_pwa_public_asset)

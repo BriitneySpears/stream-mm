@@ -21,6 +21,8 @@ MIRACULOUS_LOGO = (
 )
 LADYBUG_KP_ID = 958607
 LADYBUG_FILM_URL = "https://ikino.plus/film/ledi-bag-i-super-kot-2015-kp958607"
+HERO_TEAM_IMG = "/assets/aistudio/IMG_8455_22a8c32c.webp"
+COMMUNITY_URL = "https://t.me/TWMIRACULOUS"
 
 
 def _safe_url(raw: Any, *, allow_relative: bool = False) -> str:
@@ -636,6 +638,177 @@ def render_black_site_html(
     color: #ffffff;
   }}
 
+  /* ── Slanted red community & cooperation band (IMG_8454) ──────── */
+  .promo-wrap {{
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    padding: clamp(34px, 5vw, 66px) 0;
+    background: transparent;
+    overflow-x: clip;
+    overflow-y: visible;
+  }}
+  .promo-shell {{
+    position: relative;
+    width: 100%;
+  }}
+  .promo-band {{
+    position: relative;
+    width: 100%;
+    min-height: clamp(460px, 42vw, 620px);
+    display: flex;
+    align-items: center;
+    background:
+      radial-gradient(circle at 20% 50%, rgba(255, 42, 78, 0.25) 0%, rgba(255, 42, 78, 0) 58%),
+      linear-gradient(125deg, #df072e 0%, #ef0d36 52%, #c90427 100%);
+    overflow: hidden;
+    clip-path: polygon(0 5.5%, 100% 0, 100% 94.5%, 0 100%);
+  }}
+  /* Giant subtle darker crimson polka-dots across the left/center field */
+  .promo-dots {{
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image:
+      radial-gradient(circle, rgba(162, 0, 28, 0.42) 34%, transparent 35%),
+      radial-gradient(circle, rgba(162, 0, 28, 0.42) 34%, transparent 35%);
+    background-size: 220px 220px;
+    background-position: -30px -20px, 80px 90px;
+  }}
+  /* Blazing layered neon beams overlay matching IMG_8456 1-to-1 */
+  .promo-beams-svg {{
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 4;
+    pointer-events: none;
+    overflow: visible;
+  }}
+  canvas#promoBotSparkCanvas {{
+    position: absolute;
+    left: 0;
+    bottom: -14%;
+    width: 100%;
+    height: 44%;
+    z-index: 5;
+    pointer-events: none;
+    display: block;
+  }}
+  /* Crisp dark matte-black circle backdrop behind the 5 heroes */
+  .promo-circle {{
+    position: absolute;
+    right: -6%;
+    top: 50%;
+    transform: translateY(-48%);
+    width: clamp(460px, 56vw, 860px);
+    height: clamp(460px, 56vw, 860px);
+    border-radius: 50%;
+    background:
+      radial-gradient(rgba(255, 255, 255, 0.06) 1.5px, transparent 1.6px),
+      #0f0f10;
+    background-size: 16px 16px;
+    z-index: 1;
+    pointer-events: none;
+    box-shadow: 0 0 0 18px rgba(0, 0, 0, 0.14);
+  }}
+  .promo-inner {{
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: clamp(56px, 7vw, 88px) clamp(20px, 5vw, 64px);
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr);
+    align-items: center;
+    gap: clamp(24px, 4vw, 48px);
+  }}
+  .promo-copy {{
+    position: relative;
+    z-index: 3;
+    max-width: 490px;
+    text-align: left;
+  }}
+  .promo-title {{
+    margin: 0 0 18px;
+    font-size: clamp(26px, 3.2vw, 44px);
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: 0.015em;
+    text-transform: uppercase;
+    color: #ffffff;
+    text-shadow: 0 4px 18px rgba(90, 0, 18, 0.45);
+    text-wrap: balance;
+  }}
+  .promo-desc {{
+    margin: 0 0 28px;
+    font-size: clamp(14.5px, 1.3vw, 17px);
+    font-weight: 500;
+    line-height: 1.58;
+    color: rgba(255, 255, 255, 0.95);
+    text-shadow: 0 2px 10px rgba(90, 0, 18, 0.3);
+  }}
+  .promo-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 15px 30px;
+    border-radius: 9999px;
+    background: #ff0d39;
+    color: #ffffff;
+    text-decoration: none;
+    font-size: clamp(13.5px, 1.1vw, 15px);
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    box-shadow:
+      0 10px 26px rgba(105, 0, 20, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, box-shadow 180ms ease;
+  }}
+  .promo-btn:hover {{
+    background: #ff254e;
+    transform: translateY(-2px);
+    box-shadow:
+      0 14px 32px rgba(90, 0, 16, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.36);
+  }}
+  .promo-btn:active {{
+    transform: translateY(0) scale(0.98);
+  }}
+  .promo-btn svg {{
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    stroke-width: 2.6;
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }}
+  .promo-art {{
+    position: relative;
+    z-index: 2;
+    align-self: end;
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-end;
+    margin-bottom: calc(-1 * clamp(56px, 7vw, 88px));
+  }}
+  .promo-art img {{
+    width: 100%;
+    max-width: 780px;
+    height: auto;
+    display: block;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+    filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.45));
+  }}
+
   /* ── Footer matching IMG_8436_a39b05c9.png on pure #000000 ────── */
   .site-footer {{
     position: relative;
@@ -875,6 +1048,36 @@ def render_black_site_html(
       grid-template-columns: 1fr;
       gap: 32px;
     }}
+    .promo-band {{
+      clip-path: polygon(0 5.5%, 100% 0, 100% 94.5%, 0 100%);
+    }}
+    .promo-inner {{
+      grid-template-columns: 1fr;
+      text-align: center;
+      padding: 52px 20px 0;
+      gap: 28px;
+    }}
+    .promo-copy {{
+      max-width: 420px;
+      margin: 0 auto;
+      text-align: center;
+    }}
+    .promo-circle {{
+      right: 50%;
+      top: auto;
+      bottom: -24%;
+      transform: translateX(50%);
+      width: 120vw;
+      height: 120vw;
+    }}
+    .promo-art {{
+      justify-content: center;
+      margin-bottom: 0;
+    }}
+    .promo-art img {{
+      max-width: 108%;
+      width: 108%;
+    }}
   }}
 
   /* ── Short landscape mobile override ──────────────────────────── */
@@ -1026,6 +1229,74 @@ def render_black_site_html(
         <div class="seasons-row" id="seasonsRow"></div>
         <div class="episodes-grid" id="episodesGrid"></div>
       </div>
+    </div>
+  </section>
+
+  <section class="promo-wrap" id="community" aria-label="Канал, обсуждение и сотрудничество">
+    <div class="promo-shell">
+      <div class="promo-band">
+        <div class="promo-dots" aria-hidden="true"></div>
+        <div class="promo-circle" aria-hidden="true"></div>
+        <div class="promo-inner">
+          <div class="promo-copy">
+            <h2 class="promo-title">Обсуждение и сотрудничество</h2>
+            <p class="promo-desc">
+              Присоединяйтесь к нашему каналу в Telegram: обсуждаем новые серии и теории, делимся новостями о 7 сезоне и всегда открыты к предложениям и сотрудничеству.
+            </p>
+            <a
+              class="promo-btn"
+              href="{COMMUNITY_URL}"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>Перейти в Telegram</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6" />
+              </svg>
+            </a>
+          </div>
+          <div class="promo-art">
+            <img
+              src="{HERO_TEAM_IMG}"
+              alt="Команда героев Леди Баг и Супер-Кот"
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
+        </div>
+      </div>
+      <svg class="promo-beams-svg" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <filter id="beamBlurWide" filterUnits="userSpaceOnUse" x="-40" y="-14" width="1080" height="128">
+            <feGaussianBlur stdDeviation="0 2.6" />
+          </filter>
+          <filter id="beamBlurMid" filterUnits="userSpaceOnUse" x="-40" y="-10" width="1080" height="120">
+            <feGaussianBlur stdDeviation="0 1.0" />
+          </filter>
+          <linearGradient id="pinkTubeCore" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#fff4fb" />
+            <stop offset="50%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#ffeaf7" />
+          </linearGradient>
+          <linearGradient id="goldTubeCore" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#fff8d6" />
+            <stop offset="45%" stop-color="#fffef5" />
+            <stop offset="100%" stop-color="#fff6cf" />
+          </linearGradient>
+        </defs>
+        <!-- TOP blazing hot-pink / magenta neon beam (exact match to IMG_8456) -->
+        <line x1="-15" y1="5.58" x2="1015" y2="-0.08" stroke="#e6007f" stroke-opacity="0.72" stroke-width="34" vector-effect="non-scaling-stroke" filter="url(#beamBlurWide)" />
+        <line x1="-15" y1="5.58" x2="1015" y2="-0.08" stroke="#ff0a9c" stroke-opacity="0.95" stroke-width="20" vector-effect="non-scaling-stroke" filter="url(#beamBlurMid)" />
+        <line x1="-15" y1="5.58" x2="1015" y2="-0.08" stroke="#ff5ec2" stroke-width="13.5" vector-effect="non-scaling-stroke" />
+        <line x1="-15" y1="5.58" x2="1015" y2="-0.08" stroke="url(#pinkTubeCore)" stroke-width="8.5" vector-effect="non-scaling-stroke" />
+
+        <!-- BOTTOM blazing cream-gold neon beam (exact match to IMG_8456) -->
+        <line x1="-15" y1="100.08" x2="1015" y2="94.42" stroke="#d99a18" stroke-opacity="0.7" stroke-width="32" vector-effect="non-scaling-stroke" filter="url(#beamBlurWide)" />
+        <line x1="-15" y1="100.08" x2="1015" y2="94.42" stroke="#f5c644" stroke-opacity="0.95" stroke-width="19" vector-effect="non-scaling-stroke" filter="url(#beamBlurMid)" />
+        <line x1="-15" y1="100.08" x2="1015" y2="94.42" stroke="#ffe484" stroke-width="13" vector-effect="non-scaling-stroke" />
+        <line x1="-15" y1="100.08" x2="1015" y2="94.42" stroke="url(#goldTubeCore)" stroke-width="8.2" vector-effect="non-scaling-stroke" />
+      </svg>
+      <canvas id="promoBotSparkCanvas" aria-hidden="true"></canvas>
     </div>
   </section>
 </main>
@@ -1308,7 +1579,8 @@ window.__MIRACULOUS_INITIAL__ = {seed_json};
     var pubId = String(a.publisher_id || "").replace(/\\D/g, "");
     var hasIns = Boolean(pubId && dt && di);
     var useIfr = Boolean(ifrUrl) && !hasIns;
-    var nextKey = useIfr ? ("ifr|" + ifrUrl) : ("ins|" + pubId + "|" + dt + "|" + di + "|" + state.season + "|" + state.episode);
+    var hidePl = getNativeSeasons().length > 0 ? "1" : "0";
+    var nextKey = useIfr ? ("ifr|" + ifrUrl) : ("ins|" + pubId + "|" + dt + "|" + di + "|" + hidePl + "|" + state.season + "|" + state.episode);
     if (state.p2MountedKey === nextKey && $("playerStage").querySelector("iframe,ins")) return;
 
     cleanStage();
@@ -1330,6 +1602,7 @@ window.__MIRACULOUS_INITIAL__ = {seed_json};
     ins.setAttribute("data-color1", "#e40f2c");
     ins.setAttribute("data-width", "100%");
     ins.setAttribute("data-height", "100%");
+    if (hidePl === "1") ins.setAttribute("data-hideplaylist", "1");
     ins.setAttribute("data-season", String(state.season));
     ins.setAttribute("data-episodes", String(state.episode));
     var bg = (state.item && safeUrl(state.item.backdrop || state.item.poster)) || "{HERO_IMG_DESKTOP}";
@@ -1873,6 +2146,120 @@ window.__MIRACULOUS_INITIAL__ = {seed_json};
   else {{
     var waveT0 = performance.now();
     (function waveLoop(now) {{ renderWave((now - waveT0) / 1000); window.requestAnimationFrame(waveLoop); }})(waveT0);
+  }}
+  /* ── Golden bokeh & twinkling star burst along left edge of bottom beam (IMG_8456) ── */
+  var pbCanvas = $("promoBotSparkCanvas");
+  if (pbCanvas && pbCanvas.getContext) {{
+    var pctx = pbCanvas.getContext("2d");
+    var pseed = 845601;
+    function prand() {{ pseed = (pseed * 1664525 + 1013904223) >>> 0; return pseed / 4294967296; }}
+    function pr(a, b) {{ return a + prand() * (b - a); }}
+
+    var pbBokeh = [];
+    var pbStars = [];
+    for (var bi = 0; bi < 62; bi++) {{
+      var bt = Math.pow(prand(), 1.3);
+      var px = bt * 0.34;
+      /* Exact Y of bottom beam line: left 100% of band, right 94.5% of band */
+      var beamBandY = 100 - (px * 5.5);
+      /* Convert band Y (0..100) into promoBotSparkCanvas Y (top=70% of band, bottom=114% of band => height=44%) */
+      var centerY = (beamBandY - 70) / 44;
+      var spread = 0.04 + (1 - bt) * 0.24;
+      pbBokeh.push({{
+        nx: px,
+        ny: centerY + pr(-spread, spread),
+        r: pr(4, 21) * (0.45 + (1 - bt) * 0.65),
+        a: pr(0.18, 0.62) * (1 - bt * 0.45),
+        warm: prand() < 0.52,
+        phase: pr(0, Math.PI * 2),
+        speed: pr(1.4, 2.8)
+      }});
+    }}
+    var pbStarList = [
+      [0.012, 0.02, 24], [0.032, -0.05, 19], [0.052, 0.07, 26],
+      [0.074, -0.02, 22], [0.098, 0.04, 18], [0.125, -0.06, 20],
+      [0.148, 0.02, 16], [0.175, -0.03, 18], [0.205, 0.04, 15],
+      [0.238, -0.01, 14], [0.272, 0.02, 13], [0.018, 0.14, 17],
+      [0.062, 0.13, 15], [0.088, -0.11, 15]
+    ];
+    for (var si = 0; si < pbStarList.length; si++) {{
+      var sc = pbStarList[si];
+      var sby = (100 - sc[0] * 5.5 - 70) / 44;
+      pbStars.push({{
+        nx: sc[0],
+        ny: sby + sc[1],
+        s: sc[2],
+        phase: pr(0, Math.PI * 2),
+        speed: pr(2.2, 4.0)
+      }});
+    }}
+
+    var pW = 0, pH = 0, pDPR = 1;
+    function resizePb() {{
+      var r = pbCanvas.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      pW = r.width; pH = r.height;
+      pDPR = Math.min(2, window.devicePixelRatio || 1);
+      pbCanvas.width = Math.round(pW * pDPR);
+      pbCanvas.height = Math.round(pH * pDPR);
+      pctx.setTransform(pDPR, 0, 0, pDPR, 0, 0);
+    }}
+    function drawPbRay(len, hw, alpha) {{
+      pctx.beginPath();
+      pctx.moveTo(-len, 0); pctx.lineTo(0, -hw); pctx.lineTo(len, 0); pctx.lineTo(0, hw); pctx.closePath();
+      var g = pctx.createLinearGradient(-len, 0, len, 0);
+      g.addColorStop(0, "rgba(255,212,92,0)");
+      g.addColorStop(0.32, "rgba(255,222,120," + (alpha * 0.55).toFixed(3) + ")");
+      g.addColorStop(0.5, "rgba(255,255,255," + alpha.toFixed(3) + ")");
+      g.addColorStop(0.68, "rgba(255,222,120," + (alpha * 0.55).toFixed(3) + ")");
+      g.addColorStop(1, "rgba(255,212,92,0)");
+      pctx.fillStyle = g; pctx.fill();
+    }}
+    function drawPbStar(x, y, sz, alpha) {{
+      pctx.save(); pctx.translate(x, y); pctx.globalCompositeOperation = "lighter";
+      var halo = pctx.createRadialGradient(0, 0, 0, 0, 0, sz * 0.55);
+      halo.addColorStop(0, "rgba(255,255,255," + alpha.toFixed(3) + ")");
+      halo.addColorStop(0.3, "rgba(255,226,120," + (alpha * 0.5).toFixed(3) + ")");
+      halo.addColorStop(1, "rgba(235,180,44,0)");
+      pctx.fillStyle = halo; pctx.beginPath(); pctx.arc(0, 0, sz * 0.55, 0, Math.PI * 2); pctx.fill();
+      drawPbRay(sz * 0.95, Math.max(0.6, sz * 0.025), alpha * 0.95);
+      pctx.rotate(Math.PI / 2);
+      drawPbRay(sz * 1.15, Math.max(0.6, sz * 0.025), alpha * 0.95);
+      pctx.rotate(Math.PI / 4);
+      drawPbRay(sz * 0.45, Math.max(0.5, sz * 0.02), alpha * 0.55);
+      pctx.rotate(Math.PI / 2);
+      drawPbRay(sz * 0.45, Math.max(0.5, sz * 0.02), alpha * 0.55);
+      pctx.restore();
+    }}
+    function renderPb(tSec) {{
+      if (!pW || !pH) return;
+      pctx.clearRect(0, 0, pW, pH);
+      var kR = Math.max(0.45, Math.min(1.25, pW / 1400));
+      pctx.globalCompositeOperation = "lighter";
+      for (var i = 0; i < pbBokeh.length; i++) {{
+        var b = pbBokeh[i];
+        var tw = reduced ? 0.9 : (0.68 + 0.32 * Math.sin(tSec * b.speed + b.phase));
+        var a = b.a * tw;
+        var br = b.r * kR;
+        var bx = b.nx * pW;
+        var by = b.ny * pH;
+        pctx.fillStyle = b.warm ? "rgba(255,244,188," + a.toFixed(3) + ")" : "rgba(240,192,68," + a.toFixed(3) + ")";
+        pctx.beginPath(); pctx.arc(bx, by, br, 0, Math.PI * 2); pctx.fill();
+      }}
+      for (var j = 0; j < pbStars.length; j++) {{
+        var st = pbStars[j];
+        var pa = reduced ? 0.9 : (0.4 + 0.6 * Math.pow(0.5 + 0.5 * Math.sin(tSec * st.speed + st.phase), 1.4));
+        drawPbStar(st.nx * pW, st.ny * pH, st.s * kR * (0.78 + 0.32 * pa), pa);
+      }}
+      pctx.globalCompositeOperation = "source-over";
+    }}
+    window.addEventListener("resize", function () {{ resizePb(); if (reduced) renderPb(0); }});
+    resizePb();
+    if (reduced) renderPb(0);
+    else {{
+      var pbT0 = performance.now();
+      (function pbLoop(now) {{ renderPb((now - pbT0) / 1000); window.requestAnimationFrame(pbLoop); }})(pbT0);
+    }}
   }}
 }})();
 </script>
