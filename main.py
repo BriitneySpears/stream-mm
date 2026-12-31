@@ -66,6 +66,7 @@ from grabber import (
 from kinopoisk import KinopoiskClient, parse_kp_id
 from omdb import OmdbClient, parse_imdb_id
 from supabase_auth import SESSION_COOKIE_NAME, SESSION_TTL_DAYS, VISITOR_TOKEN_RE, SupabaseAuthManager
+import new_site
 from developer_api import (
     DeveloperAPIManager,
     PLAN_CONFIGS,
@@ -16610,6 +16611,22 @@ async def handle_old_miniapp(request):
     return resp
 
 
+async def handle_new_site(request):
+    """Serve the clean light touch-first Kino+ interface at /new."""
+    base_url = _request_base_url(request)
+    html_text = new_site.render_new_site_html(base_url=base_url)
+    return web.Response(
+        text=html_text,
+        content_type="text/html",
+        charset="utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+        },
+    )
+
+
 async def handle_lite_listing(
     request,
     *,
@@ -19554,34 +19571,34 @@ async def handle_media_comment_create(request):
     user, _, used_cookie = await _get_authenticated_user(request)
     if not _passes_media_csrf(request, used_cookie=True if not user else used_cookie):
         return _no_store_json({"error": "Запрос отклонён проверкой источника"}, status=403)
+    if not user:
+        return _no_store_json({"error": "Чтобы опубликовать комментарий, войдите в аккаунт"}, status=401)
     data = await _read_json_dict(request)
     if data is None:
         return _no_store_json({"error": "Некорректный JSON"}, status=400)
 
     media_key = data.get("media_key") or data.get("id")
-    author_name = data.get("author_name") or ""
     body_text = data.get("body") or ""
 
-    voter_hash, _, new_tok = _resolve_media_voter(request, user, allow_create=True)
+    voter_hash, _, _ = _resolve_media_voter(request, user, allow_create=False)
     client_ip = _get_request_client_ip(request)
     status, payload = await auth_manager.add_media_comment(
         media_key,
-        author_name,
+        "",
         body_text,
         voter_hash=voter_hash,
         user=user,
         client_ip=client_ip,
     )
-    resp = _no_store_json(payload, status=status)
-    if status == 201 and new_tok:
-        _set_visitor_cookie(resp, request, new_tok)
-    return resp
+    return _no_store_json(payload, status=status)
 
 
 async def handle_media_comment_delete(request):
     user, _, used_cookie = await _get_authenticated_user(request)
     if not _passes_media_csrf(request, used_cookie=True if not user else used_cookie):
         return _no_store_json({"error": "Запрос отклонён проверкой источника"}, status=403)
+    if not user:
+        return _no_store_json({"error": "Войдите в аккаунт, чтобы удалить комментарий"}, status=401)
     comment_id = str(request.match_info.get("id") or "").strip()
     voter_hash, user_id, _ = _resolve_media_voter(request, user, allow_create=False)
     client_ip = _get_request_client_ip(request)
@@ -19611,6 +19628,9 @@ def create_app():
     app.router.add_get("/old", handle_old_miniapp)
     app.router.add_get("/old/", handle_old_miniapp)
     app.router.add_get("/old/{tail:.*}", handle_old_miniapp)
+    app.router.add_get("/new", handle_new_site)
+    app.router.add_get("/new/", handle_new_site)
+    app.router.add_get("/new/{tail:.*}", handle_new_site)
     app.router.add_get("/app", handle_miniapp)
     app.router.add_get("/miniapp", handle_miniapp)
     app.router.add_get("/developer", handle_developer_page)

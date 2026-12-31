@@ -1788,6 +1788,11 @@ class SupabaseAuthManager:
     ) -> tuple[int, dict[str, Any]]:
         if not self.is_configured:
             return 503, {"error": "База данных ещё не настроена"}
+        if not user or not isinstance(user, dict):
+            return 401, {"error": "Чтобы опубликовать комментарий, войдите в аккаунт"}
+        uid = str(user.get("id") or "").strip()
+        if not UUID_RE.match(uid):
+            return 401, {"error": "Чтобы опубликовать комментарий, войдите в аккаунт"}
         media_key = _sanitize_media_key(media_key_raw)
         if not media_key:
             return 400, {"error": "Некорректный идентификатор видео"}
@@ -1798,10 +1803,10 @@ class SupabaseAuthManager:
         if len(body) < 2:
             return 400, {"error": "Комментарий слишком короткий (минимум 2 символа)"}
 
-        ok_cd, retry_cd = self.limiter.allow(f"cmt_cd:{voter_hash[:24]}", 1, 5)
+        ok_cd, retry_cd = self.limiter.allow(f"cmt_cd:{uid}", 1, 5)
         if not ok_cd:
             return 429, {"error": f"Подождите {retry_cd} сек. перед следующим комментарием"}
-        ok_v, retry_v = self.limiter.allow(f"cmt_v:{voter_hash[:24]}", 5, 60)
+        ok_v, retry_v = self.limiter.allow(f"cmt_v:{uid}", 5, 60)
         if not ok_v:
             return 429, {"error": f"Слишком много комментариев. Подождите {retry_v} сек."}
         if client_ip:
@@ -1809,15 +1814,9 @@ class SupabaseAuthManager:
             if not ok_ip:
                 return 429, {"error": f"Слишком много комментариев с вашего адреса. Подождите {retry_ip} сек."}
 
-        user_id: str | None = None
-        if user and isinstance(user, dict):
-            uid = str(user.get("id") or "").strip()
-            if UUID_RE.match(uid):
-                user_id = uid
-            ser = self.serialize_user(user)
-            author_name = _sanitize_comment_author((ser or {}).get("display_name") or "")
-        else:
-            author_name = _sanitize_comment_author(author_raw)
+        user_id = uid
+        ser = self.serialize_user(user)
+        author_name = _sanitize_comment_author((ser or {}).get("display_name") or "")
 
         st, created = await self._sb_request(
             "POST",
@@ -1854,6 +1853,8 @@ class SupabaseAuthManager:
     ) -> tuple[int, dict[str, Any]]:
         if not self.is_configured:
             return 503, {"error": "База данных ещё не настроена"}
+        if not user_id or not UUID_RE.match(user_id):
+            return 401, {"error": "Войдите в аккаунт, чтобы удалить комментарий"}
         comment_id = str(comment_id_raw or "").strip()
         if not UUID_RE.match(comment_id):
             return 400, {"error": "Некорректный ID комментария"}

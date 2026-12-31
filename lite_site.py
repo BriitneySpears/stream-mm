@@ -144,23 +144,23 @@ a:visited{color:#b69aff}
 a:hover{color:#ee5087}
 .page-frame{position:relative;min-height:100vh;background:#000}
 .wrap{max-width:1040px;margin:0 auto;background:#000;border-left:1px solid #1c1c1c;border-right:1px solid #1c1c1c;min-height:100vh;position:relative;z-index:2}
-.hdr{padding:12px 16px;border-bottom:1px solid #1c1c1c;background:#000}
-.hdr-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.logo{display:inline-flex;align-items:center;text-decoration:none;flex:none;height:44px;overflow:visible}
-.logo img{height:58px;width:auto;max-width:230px;margin:-7px 0;transform:scale(1.24);transform-origin:left center;object-fit:contain;object-position:left center;display:block}
-.logo-fallback{font:700 21px/1 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:-0.02em}
+.hdr{position:sticky;top:0;z-index:40;padding:7px 16px;border-bottom:1px solid #1c1c1c;background:rgba(0,0,0,.94);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.hdr-row{display:flex;align-items:center;gap:14px}
+.logo{display:inline-flex;align-items:center;text-decoration:none;flex:none;height:32px;overflow:hidden}
+.logo img{height:40px;width:auto;max-width:155px;transform:scale(1.12);transform-origin:left center;object-fit:contain;object-position:left center;display:block}
+.logo-fallback{font:700 18px/1 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:-0.02em}
 .logo-fallback span{color:#ee5087}
-.nav{display:flex;align-items:center;gap:13px;flex-wrap:wrap;font-size:13px}
-.nav a{color:#d4d4d4;text-decoration:none}
+.nav{display:flex;align-items:center;gap:10px;flex:none;margin-left:auto;font-size:12px}
+.nav a{color:#d4d4d4;text-decoration:none;white-space:nowrap}
 .nav a:visited{color:#d4d4d4}
 .nav a:hover{color:#fff;text-decoration:underline}
 .nav a.active{font-weight:700;color:#ee5087}
-.old-link{color:#8a8a8a!important;font-size:12px;margin-left:auto;text-decoration:underline!important}
-.search{display:flex;gap:6px;margin-top:10px}
-.search input{flex:1;min-width:0;padding:7px 10px;font:14px/1.3 inherit;border:1px solid #262626;background:#050505;color:#f5f5f5}
+.old-link{color:#8a8a8a!important;font-size:12px;text-decoration:underline!important}
+.search{display:flex;gap:5px;flex:1;min-width:0;max-width:560px;margin:0 auto}
+.search input{flex:1;min-width:0;height:32px;padding:0 10px;font:13px/1 inherit;border:1px solid #262626;background:#080808;color:#f5f5f5}
 .search input::placeholder{color:#6e6e6e}
 .search input:focus{outline:none;border-color:#ee5087}
-.search button{padding:7px 16px;font:600 13px/1.3 inherit;background:#ee5087;color:#fff;border:1px solid #ee5087;cursor:pointer}
+.search button{height:32px;padding:0 13px;font:600 12.5px/1 inherit;background:#ee5087;color:#fff;border:1px solid #ee5087;cursor:pointer;white-space:nowrap}
 .search button:hover{background:#d93f76;border-color:#d93f76}
 .main{padding:14px 16px 26px;background:#000}
 h1{margin:0 0 8px;font-size:20px;line-height:1.25;color:#fff}
@@ -277,6 +277,11 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #222;color:#ededed}
 .cmt-del:hover{color:#ff6e84}
 .cmt-body{margin:0;font-size:13.5px;line-height:1.5;color:#dcdcdc;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .cmt-empty{padding:14px 12px;border:1px dashed #1f1f1f;color:#777;font-size:13px;text-align:center}
+.cmt-auth-note{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px;background:#050505;border:1px solid #1e1e1e;margin:0 0 14px;font-size:13px;color:#b8b8b8}
+.cmt-login-btn{display:inline-flex;align-items:center;padding:6px 14px;background:#ee5087;color:#fff!important;text-decoration:none!important;font:600 12.5px/1.2 inherit;border:1px solid #ee5087;white-space:nowrap}
+.cmt-login-btn:hover{background:#d93f76;border-color:#d93f76}
+.cmt-as{font-size:12.5px;color:#8e8e8e}
+.cmt-as b{color:#f2f2f2}
 .ftr{padding:12px 16px;border-top:1px solid #1c1c1c;background:#000;font-size:12px;color:#7e7e7e;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
 .ftr a{color:#a8a8a8}
 @media(max-width:860px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
@@ -284,12 +289,10 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #222;color:#ededed}
 .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
 .detail-head{flex-direction:column}
 .detail-poster{width:150px;flex:none}
-.logo img{height:50px;max-width:190px;margin:-5px 0;transform:scale(1.18)}
 .detail-logo{max-height:72px}
 .ad-slot-top,.ad-slot-mid,.ad-slot-bottom{min-height:72px}
 .rate-wrap{margin-left:0}
-.cmt-name{max-width:none;width:100%}
-.hdr{padding:10px 12px}.main{padding:12px}.ftr{padding:10px 12px}
+.hdr{padding:6px 12px}.hdr-row{flex-wrap:wrap;gap:6px 10px}.logo{height:28px}.logo img{height:34px;max-width:130px;transform:scale(1.08)}.search{flex:1 0 100%;max-width:none;order:3;margin:0}.search input,.search button{height:30px;font-size:12.5px}.main{padding:12px}.ftr{padding:10px 12px}
 }
 """
 
@@ -360,23 +363,18 @@ def _render_shell(
 {_render_ad_slot("side-right", "Реклама", "160×600", "ad-side ad-side-right")}
 <div class="wrap">
 <header class="hdr">
-  <div class="hdr-top">
+  <div class="hdr-row">
     <a class="logo" href="/" aria-label="Kino+">
       <img src="{_esc(_BRAND_LOGO_URL)}" alt="Kino+" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='inline'" /><span class="logo-fallback" style="display:none">Kino<span>+</span></span>
     </a>
-    <nav class="nav" aria-label="Разделы">
-      <a href="/"{_nav_cls("home")}>Новинки</a>
-      <a href="/movies"{_nav_cls("movies")}>Фильмы</a>
-      <a href="/series"{_nav_cls("series")}>Сериалы</a>
-      <a href="/anime"{_nav_cls("anime")}>Аниме</a>
-      <a href="/#genres">Жанры</a>
+    <form class="search" action="/search" method="get" role="search">
+      <input type="search" name="q" value="{_esc(query)}" placeholder="Поиск по названию, году, Кинопоиск ID или IMDb..." aria-label="Поиск" />
+      <button type="submit">Найти</button>
+    </form>
+    <nav class="nav" aria-label="Меню">
       <a href="/old" class="old-link">Старая версия</a>
     </nav>
   </div>
-  <form class="search" action="/search" method="get" role="search">
-    <input type="search" name="q" value="{_esc(query)}" placeholder="Поиск по названию, году, Кинопоиск ID или IMDb..." aria-label="Поиск" />
-    <button type="submit">Найти</button>
-  </form>
 </header>
 <main class="main">
 {_render_ad_slot("top-banner", "Рекламный баннер", "970×90 / 728×90 / адаптивный", "ad-slot-top")}
@@ -1276,7 +1274,8 @@ def render_detail_page(
   var dislikeCnt = document.getElementById("dislikeCnt");
   var ratePct = document.getElementById("ratePct");
   var cmtForm = document.getElementById("cmtForm");
-  var cmtName = document.getElementById("cmtName");
+  var cmtAuthNote = document.getElementById("cmtAuthNote");
+  var cmtAsName = document.getElementById("cmtAsName");
   var cmtText = document.getElementById("cmtText");
   var cmtChars = document.getElementById("cmtChars");
   var cmtMsg = document.getElementById("cmtMsg");
@@ -1286,11 +1285,14 @@ def render_detail_page(
   var curVote = 0;
   var curComments = [];
   var rateBusy = false;
+  var isSignedIn = false;
 
-  try {{
-    var savedAuthor = localStorage.getItem("kino_cmt_name") || "";
-    if (savedAuthor && cmtName && !cmtName.value) cmtName.value = savedAuthor.slice(0, 40);
-  }} catch(e){{}}
+  function applyAuthUi(viewer){{
+    isSignedIn = Boolean(viewer && viewer.signed_in);
+    if (cmtForm) cmtForm.style.display = isSignedIn ? "flex" : "none";
+    if (cmtAuthNote) cmtAuthNote.style.display = isSignedIn ? "none" : "flex";
+    if (cmtAsName) cmtAsName.textContent = (isSignedIn && viewer.display_name) ? String(viewer.display_name) : "";
+  }}
 
   function setCmtMsg(text, kind){{
     if (!cmtMsg) return;
@@ -1423,11 +1425,7 @@ def render_detail_page(
       }}
       renderRating(res.data.likes, res.data.dislikes, res.data.user_vote);
       renderComments(res.data.comments || []);
-      if (res.data.viewer && res.data.viewer.signed_in && cmtName && res.data.viewer.display_name) {{
-        cmtName.value = res.data.viewer.display_name;
-        cmtName.readOnly = true;
-        cmtName.title = "Имя берётся из вашего аккаунта";
-      }}
+      applyAuthUi(res.data.viewer || null);
     }}).catch(function(){{
       if (cmtList) {{
         cmtList.innerHTML = "";
@@ -1474,8 +1472,11 @@ def render_detail_page(
     cmtForm.onsubmit = function(ev){{
       ev.preventDefault();
       if (!mediaKey || !cmtText) return;
+      if (!isSignedIn) {{
+        applyAuthUi(null);
+        return;
+      }}
       var textVal = cmtText.value.trim();
-      var nameVal = cmtName ? cmtName.value.trim() : "";
       if (textVal.length < 2) {{ setCmtMsg("Напишите минимум 2 символа", "err"); return; }}
       if (cmtSubmit) cmtSubmit.disabled = true;
       setCmtMsg("Отправка...", "");
@@ -1483,16 +1484,16 @@ def render_detail_page(
         method: "POST",
         credentials: "same-origin",
         headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
-        body: JSON.stringify({{media_key: mediaKey, author_name: nameVal, body: textVal}})
-      }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+        body: JSON.stringify({{media_key: mediaKey, body: textVal}})
+      }}).then(function(r){{ return r.json().then(function(d){{ return {{status: r.status, ok: r.ok, data: d}}; }}); }}).then(function(res){{
         if (res.ok && res.data && res.data.comment) {{
-          try {{
-            if (cmtName && !cmtName.readOnly && nameVal) localStorage.setItem("kino_cmt_name", nameVal.slice(0, 40));
-          }} catch(e){{}}
           cmtText.value = "";
           if (cmtChars) cmtChars.textContent = "0 / 1000";
           renderComments([res.data.comment].concat(curComments));
           setCmtMsg("Комментарий опубликован", "ok");
+        }} else if (res.status === 401) {{
+          applyAuthUi(null);
+          setCmtMsg("Войдите в аккаунт, чтобы оставить комментарий", "err");
         }} else {{
           setCmtMsg((res.data && res.data.error) || "Не удалось отправить комментарий", "err");
         }}
@@ -1548,10 +1549,12 @@ def render_detail_page(
     <h2>Комментарии</h2>
     <span class="cmt-count" id="cmtCount">0</span>
   </div>
-  <form class="cmt-form" id="cmtForm" autocomplete="off">
-    <div class="cmt-row">
-      <input class="cmt-name" id="cmtName" type="text" maxlength="40" placeholder="Ваше имя (необязательно)" aria-label="Ваше имя" />
-    </div>
+  <div class="cmt-auth-note" id="cmtAuthNote">
+    <span>Чтобы опубликовать комментарий, войдите в аккаунт.</span>
+    <a class="cmt-login-btn" href="/old">Войти / Регистрация</a>
+  </div>
+  <form class="cmt-form" id="cmtForm" autocomplete="off" style="display:none">
+    <div class="cmt-as">Комментарий от имени: <b id="cmtAsName"></b></div>
     <textarea class="cmt-text" id="cmtText" maxlength="1000" placeholder="Напишите комментарий к видео..." aria-label="Текст комментария"></textarea>
     <div class="cmt-foot">
       <span class="cmt-msg" id="cmtMsg" role="status" aria-live="polite"></span>
