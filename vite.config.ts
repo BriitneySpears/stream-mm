@@ -60,6 +60,15 @@ function serveMiniappPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const urlPath = (req.url || '').split('?')[0];
+        if (urlPath === '/yandex_ff91ae27e4f7571e.html') {
+          const yandexPath = path.resolve(__dirname, 'public', 'yandex_ff91ae27e4f7571e.html');
+          if (fs.existsSync(yandexPath)) {
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.end(fs.readFileSync(yandexPath, 'utf-8'));
+            return;
+          }
+        }
         if (urlPath === '/miniapp.html' || urlPath === '/app' || urlPath === '/miniapp') {
           if (fs.existsSync(miniappPath)) {
             res.setHeader('Content-Type', 'text/html; charset=utf-8');

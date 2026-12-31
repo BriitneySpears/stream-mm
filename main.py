@@ -18368,6 +18368,7 @@ _PWA_PUBLIC_FILES: dict[str, tuple[str, str, str]] = {
     "/assets/liquid-glass/tabbar.js": ("assets/liquid-glass/tabbar.js", "application/javascript", "public, max-age=86400"),
     "/assets/liquid-glass/styles.css": ("assets/liquid-glass/styles.css", "text/css", "public, max-age=604800, immutable"),
     "/assets/liquid-glass/LICENSE": ("assets/liquid-glass/LICENSE", "text/plain; charset=utf-8", "public, max-age=604800"),
+    "/yandex_ff91ae27e4f7571e.html": ("yandex_ff91ae27e4f7571e.html", "text/html; charset=utf-8", "no-cache"),
 }
 _pwa_asset_cache: dict[str, tuple[float, bytes]] = {}
 

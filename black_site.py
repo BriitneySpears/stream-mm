@@ -1127,8 +1127,20 @@ def render_black_site_html(
     }}
   }}
 </style>
+<!-- Yandex.Metrika counter -->
+<script type="text/javascript">
+  (function(m,e,t,r,i,k,a){{
+    m[i]=m[i]||function(){{(m[i].a=m[i].a||[]).push(arguments)}};
+    m[i].l=1*new Date();
+    for (var j = 0; j < document.scripts.length; j++) {{if (document.scripts[j].src === r) {{ return; }}}}
+    k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)
+  }})(window, document,'script','https://mc.yandex.ru/metrika/tag.js?id=116589896', 'ym');
+  ym(116589896, 'init', {{ssr:true, webvisor:true, clickmap:true, ecommerce:"dataLayer", referrer: document.referrer, url: location.href, accurateTrackBounce:true, trackLinks:true}});
+</script>
+<!-- /Yandex.Metrika counter -->
 </head>
 <body id="top">
+<noscript><div><img src="https://mc.yandex.ru/watch/116589896" style="position:absolute; left:-9999px;" alt="" /></div></noscript>
 <canvas id="sparkles" aria-hidden="true"></canvas>
 
 <section class="hero" aria-label="Леди Баг и Супер-Кот — Сезон 7">
