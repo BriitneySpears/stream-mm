@@ -504,3 +504,76 @@ revoke all on function public.get_media_rating_stats(text, text) from public, an
 grant all on table public.media_ratings, public.media_comments to service_role;
 grant execute on function public.get_media_rating_stats(text, text) to service_role;
 
+-- ============================================================================
+-- 10. Ответы на комментарии (parent_id) и лайки/дизлайки комментариев
+--     Аватарки подтягиваются сервером напрямую из public.users по user_id.
+-- ============================================================================
+
+-- 10.1 Вложенные ответы (один уровень отображения, каскадное удаление с родителем)
+alter table public.media_comments
+  add column if not exists parent_id uuid null references public.media_comments(id) on delete cascade;
+
+create index if not exists idx_media_comments_parent
+  on public.media_comments (parent_id)
+  where parent_id is not null;
+
+-- 10.2 Таблица лайков/дизлайков отдельных комментариев
+create table if not exists public.media_comment_ratings (
+  id uuid primary key default gen_random_uuid(),
+  comment_id uuid not null references public.media_comments(id) on delete cascade,
+  user_id uuid null references public.users(id) on delete cascade,
+  voter_hash text not null check (char_length(voter_hash) between 16 and 128),
+  vote smallint not null check (vote in (-1, 1)),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (comment_id, voter_hash)
+);
+
+create index if not exists idx_media_comment_ratings_cid
+  on public.media_comment_ratings (comment_id);
+
+create index if not exists idx_media_comment_ratings_user
+  on public.media_comment_ratings (user_id)
+  where user_id is not null;
+
+drop trigger if exists trg_media_comment_ratings_updated_at on public.media_comment_ratings;
+create trigger trg_media_comment_ratings_updated_at
+  before update on public.media_comment_ratings
+  for each row execute function public.set_updated_at();
+
+-- 10.3 Пакетная агрегация лайков/дизлайков для списка комментариев
+create or replace function public.get_media_comment_rating_stats(
+  p_comment_ids uuid[],
+  p_voter_hash text default null
+)
+returns table (
+  comment_id uuid,
+  likes bigint,
+  dislikes bigint,
+  user_vote smallint
+)
+language sql
+security definer
+set search_path = public
+as $$
+  select
+    c_id as comment_id,
+    count(r.id) filter (where r.vote = 1)::bigint as likes,
+    count(r.id) filter (where r.vote = -1)::bigint as dislikes,
+    coalesce(
+      max(r.vote) filter (where p_voter_hash is not null and p_voter_hash <> '' and r.voter_hash = p_voter_hash),
+      0
+    )::smallint as user_vote
+  from unnest(coalesce(p_comment_ids, '{}'::uuid[])) as c_id
+  left join public.media_comment_ratings r on r.comment_id = c_id
+  group by c_id;
+$$;
+
+-- 10.4 Строгий RLS и права только для service_role
+alter table public.media_comment_ratings enable row level security;
+
+revoke all on table public.media_comment_ratings from anon, authenticated;
+revoke all on function public.get_media_comment_rating_stats(uuid[], text) from public, anon, authenticated;
+
+grant all on table public.media_comment_ratings to service_role;
+grant execute on function public.get_media_comment_rating_stats(uuid[], text) to service_role;

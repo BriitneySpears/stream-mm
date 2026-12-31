@@ -1607,27 +1607,150 @@ class SupabaseAuthManager:
         return self._hash_value("voter", raw_key)
 
     @staticmethod
+    def _parse_uuid_str(raw: Any) -> str:
+        s = str(raw or "").strip()
+        if not s or not UUID_RE.match(s):
+            return ""
+        try:
+            import uuid as _uuid
+            return str(_uuid.UUID(s))
+        except Exception:
+            return ""
+
+    @staticmethod
     def _serialize_comment_row(
         row: dict[str, Any],
         *,
         viewer_user_id: str | None = None,
         viewer_voter_hash: str = "",
+        avatars_map: dict[str, str] | None = None,
+        stats_map: dict[str, dict[str, int]] | None = None,
+        explicit_avatar_url: str | None = None,
     ) -> dict[str, Any]:
+        cid = str(row.get("id") or "").strip()
         row_uid = str(row.get("user_id") or "").strip() or None
         row_vh = str(row.get("voter_hash") or "")
+        parent_raw = str(row.get("parent_id") or "").strip() or None
         is_verified = bool(row_uid)
         if row_uid:
             is_own = bool(viewer_user_id and row_uid == viewer_user_id)
         else:
             is_own = bool(viewer_voter_hash and row_vh and hmac.compare_digest(row_vh, viewer_voter_hash))
+
+        avatar_url: str | None = None
+        if explicit_avatar_url is not None:
+            avatar_url = _sanitize_avatar_url(explicit_avatar_url)
+        elif row_uid and avatars_map:
+            avatar_url = _sanitize_avatar_url(avatars_map.get(row_uid) or avatars_map.get(row_uid.lower()))
+
+        c_stats = (stats_map or {}).get(cid) or (stats_map or {}).get(cid.lower()) or {}
+        likes = max(0, int(c_stats.get("likes") or 0))
+        dislikes = max(0, int(c_stats.get("dislikes") or 0))
+        uv = int(c_stats.get("user_vote") or 0)
+        if uv not in (-1, 0, 1):
+            uv = 0
+
         return {
-            "id": str(row.get("id") or ""),
+            "id": cid,
+            "parent_id": parent_raw,
             "author_name": _sanitize_comment_author(row.get("author_name")),
+            "avatar_url": avatar_url,
             "body": _sanitize_comment_body(row.get("body")),
             "created_at": row.get("created_at"),
             "is_verified": is_verified,
             "is_own": is_own,
+            "likes": likes,
+            "dislikes": dislikes,
+            "user_vote": uv,
         }
+
+    async def _fetch_comment_avatars(self, user_ids: list[str]) -> dict[str, str]:
+        clean_ids: list[str] = []
+        seen: set[str] = set()
+        for raw in user_ids:
+            uid = self._parse_uuid_str(raw)
+            if uid and uid not in seen:
+                seen.add(uid)
+                clean_ids.append(uid)
+                if len(clean_ids) >= 120:
+                    break
+        if not clean_ids:
+            return {}
+        st, rows = await self._sb_request(
+            "GET",
+            "users",
+            params={
+                "id": f"in.({','.join(clean_ids)})",
+                "select": "id,avatar_url,telegram_id",
+                "limit": str(len(clean_ids)),
+            },
+        )
+        if st != 200 or not isinstance(rows, list):
+            logger.warning(f"Failed batch loading comment avatars ({st}): {rows}")
+            return {}
+        out: dict[str, str] = {}
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            rid = self._parse_uuid_str(r.get("id"))
+            if not rid:
+                continue
+            av = _sanitize_avatar_url(r.get("avatar_url"))
+            if not av and r.get("telegram_id"):
+                try:
+                    tg_id = int(r["telegram_id"])
+                    if tg_id > 0:
+                        av = f"/api/avatar/tg/{tg_id}"
+                except Exception:
+                    av = None
+            if av:
+                out[rid] = av
+        return out
+
+    async def _fetch_comment_rating_stats(
+        self,
+        comment_ids: list[str],
+        voter_hash: str = "",
+    ) -> dict[str, dict[str, int]]:
+        clean_ids: list[str] = []
+        seen: set[str] = set()
+        for raw in comment_ids:
+            cid = self._parse_uuid_str(raw)
+            if cid and cid not in seen:
+                seen.add(cid)
+                clean_ids.append(cid)
+                if len(clean_ids) >= 150:
+                    break
+        if not clean_ids:
+            return {}
+        st, data = await self._sb_request(
+            "POST",
+            "rpc/get_media_comment_rating_stats",
+            json_body={
+                "p_comment_ids": clean_ids,
+                "p_voter_hash": voter_hash or None,
+            },
+        )
+        if st != 200 or not isinstance(data, list):
+            if st != 404:
+                logger.warning(f"Failed loading comment rating stats ({st}): {data}")
+            return {}
+        out: dict[str, dict[str, int]] = {}
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            cid = self._parse_uuid_str(row.get("comment_id"))
+            if not cid:
+                continue
+            uv = int(row.get("user_vote") or 0)
+            if uv not in (-1, 0, 1):
+                uv = 0
+            out[cid] = {
+                "likes": max(0, int(row.get("likes") or 0)),
+                "dislikes": max(0, int(row.get("dislikes") or 0)),
+                "user_vote": uv,
+            }
+        return out
 
     async def _fetch_media_rating_stats(
         self,
@@ -1658,14 +1781,14 @@ class SupabaseAuthManager:
         *,
         voter_hash: str = "",
         user_id: str | None = None,
-        limit: int = 50,
+        limit: int = 100,
     ) -> tuple[int, dict[str, Any]]:
         if not self.is_configured:
             return 503, {"error": "База данных ещё не настроена"}
         media_key = _sanitize_media_key(media_key_raw)
         if not media_key:
             return 400, {"error": "Некорректный идентификатор видео"}
-        safe_limit = max(1, min(100, int(limit or 50)))
+        safe_limit = max(1, min(150, int(limit or 100)))
 
         ok_stats, stats, st_stats, err_stats = await self._fetch_media_rating_stats(media_key, voter_hash)
         if not ok_stats:
@@ -1680,21 +1803,46 @@ class SupabaseAuthManager:
             params={
                 "media_key": f"eq.{media_key}",
                 "is_hidden": "eq.false",
-                "select": "id,author_name,body,user_id,voter_hash,created_at",
+                "select": "id,parent_id,author_name,body,user_id,voter_hash,created_at",
                 "order": "created_at.desc",
                 "limit": str(safe_limit),
             },
         )
+        # Graceful fallback if parent_id column migration (section 10) hasn't been applied yet
+        if st_c == 400 and "parent_id" in str(rows or "").lower():
+            st_c, rows = await self._sb_request(
+                "GET",
+                "media_comments",
+                params={
+                    "media_key": f"eq.{media_key}",
+                    "is_hidden": "eq.false",
+                    "select": "id,author_name,body,user_id,voter_hash,created_at",
+                    "order": "created_at.desc",
+                    "limit": str(safe_limit),
+                },
+            )
         if st_c != 200:
             logger.error(f"Failed loading media comments ({st_c}): {rows}")
             return 503 if st_c in (404, 502, 503, 504) else 500, {
                 "error": self._describe_sb_error(st_c, rows, "Не удалось загрузить комментарии")
             }
 
+        raw_list = [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]
+        user_ids = [str(r.get("user_id") or "") for r in raw_list if r.get("user_id")]
+        comment_ids = [str(r.get("id") or "") for r in raw_list if r.get("id")]
+
+        avatars_map = await self._fetch_comment_avatars(user_ids)
+        stats_map = await self._fetch_comment_rating_stats(comment_ids, voter_hash)
+
         comments = [
-            self._serialize_comment_row(r, viewer_user_id=user_id, viewer_voter_hash=voter_hash)
-            for r in (rows if isinstance(rows, list) else [])
-            if isinstance(r, dict)
+            self._serialize_comment_row(
+                r,
+                viewer_user_id=user_id,
+                viewer_voter_hash=voter_hash,
+                avatars_map=avatars_map,
+                stats_map=stats_map,
+            )
+            for r in raw_list
         ]
         return 200, {
             "ok": True,
@@ -1776,6 +1924,93 @@ class SupabaseAuthManager:
             "user_vote": stats["user_vote"],
         }
 
+    async def set_comment_rating(
+        self,
+        comment_id_raw: Any,
+        vote_raw: Any,
+        *,
+        voter_hash: str,
+        user_id: str | None = None,
+        client_ip: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.is_configured:
+            return 503, {"error": "База данных ещё не настроена"}
+        comment_id = self._parse_uuid_str(comment_id_raw)
+        if not comment_id:
+            return 400, {"error": "Некорректный ID комментария"}
+        if isinstance(vote_raw, bool) or not isinstance(vote_raw, int) or vote_raw not in (-1, 0, 1):
+            return 400, {"error": "Оценка должна быть 1, -1 или 0"}
+        if not voter_hash or len(voter_hash) < 16:
+            return 400, {"error": "Не удалось определить зрителя"}
+
+        ok_v, retry_v = self.limiter.allow(f"crate_v:{voter_hash[:24]}", 40, 60)
+        if not ok_v:
+            return 429, {"error": f"Слишком частые оценки. Подождите {retry_v} сек."}
+        if client_ip:
+            ok_ip, retry_ip = self.limiter.allow(f"crate_ip:{client_ip}", 80, 60)
+            if not ok_ip:
+                return 429, {"error": f"Слишком много запросов. Подождите {retry_ip} сек."}
+
+        st_chk, chk_rows = await self._sb_request(
+            "GET",
+            "media_comments",
+            params={
+                "id": f"eq.{comment_id}",
+                "is_hidden": "eq.false",
+                "select": "id",
+                "limit": "1",
+            },
+        )
+        if st_chk != 200:
+            return 503 if st_chk in (404, 502, 503, 504) else 500, {
+                "error": self._describe_sb_error(st_chk, chk_rows, "Не удалось проверить комментарий")
+            }
+        if not isinstance(chk_rows, list) or not chk_rows:
+            return 404, {"error": "Комментарий не найден"}
+
+        if vote_raw == 0:
+            st, data = await self._sb_request(
+                "DELETE",
+                "media_comment_ratings",
+                params={
+                    "comment_id": f"eq.{comment_id}",
+                    "voter_hash": f"eq.{voter_hash}",
+                },
+            )
+            if st not in (200, 204):
+                logger.error(f"Failed deleting comment rating ({st}): {data}")
+                return 503 if st in (404, 502, 503, 504) else 500, {
+                    "error": self._describe_sb_error(st, data, "Не удалось обновить оценку комментария")
+                }
+        else:
+            st, data = await self._sb_request(
+                "POST",
+                "media_comment_ratings",
+                params={"on_conflict": "comment_id,voter_hash"},
+                json_body={
+                    "comment_id": comment_id,
+                    "user_id": user_id if (user_id and self._parse_uuid_str(user_id)) else None,
+                    "voter_hash": voter_hash,
+                    "vote": vote_raw,
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+            if st not in (200, 201, 204):
+                logger.error(f"Failed saving comment rating ({st}): {data}")
+                return 503 if st in (404, 502, 503, 504) else 500, {
+                    "error": self._describe_sb_error(st, data, "Не удалось сохранить оценку комментария")
+                }
+
+        stats_map = await self._fetch_comment_rating_stats([comment_id], voter_hash)
+        st_obj = stats_map.get(comment_id) or {"likes": 0, "dislikes": 0, "user_vote": vote_raw}
+        return 200, {
+            "ok": True,
+            "comment_id": comment_id,
+            "likes": st_obj["likes"],
+            "dislikes": st_obj["dislikes"],
+            "user_vote": st_obj["user_vote"],
+        }
+
     async def add_media_comment(
         self,
         media_key_raw: Any,
@@ -1784,14 +2019,15 @@ class SupabaseAuthManager:
         *,
         voter_hash: str,
         user: dict[str, Any] | None = None,
+        parent_id_raw: Any = None,
         client_ip: str = "",
     ) -> tuple[int, dict[str, Any]]:
         if not self.is_configured:
             return 503, {"error": "База данных ещё не настроена"}
         if not user or not isinstance(user, dict):
             return 401, {"error": "Чтобы опубликовать комментарий, войдите в аккаунт"}
-        uid = str(user.get("id") or "").strip()
-        if not UUID_RE.match(uid):
+        uid = self._parse_uuid_str(user.get("id"))
+        if not uid:
             return 401, {"error": "Чтобы опубликовать комментарий, войдите в аккаунт"}
         media_key = _sanitize_media_key(media_key_raw)
         if not media_key:
@@ -1802,6 +2038,34 @@ class SupabaseAuthManager:
         body = _sanitize_comment_body(body_raw)
         if len(body) < 2:
             return 400, {"error": "Комментарий слишком короткий (минимум 2 символа)"}
+
+        root_parent_id: str | None = None
+        if parent_id_raw is not None and str(parent_id_raw).strip() != "":
+            req_pid = self._parse_uuid_str(parent_id_raw)
+            if not req_pid:
+                return 400, {"error": "Некорректный ID родительского комментария"}
+            st_p, p_rows = await self._sb_request(
+                "GET",
+                "media_comments",
+                params={
+                    "id": f"eq.{req_pid}",
+                    "select": "id,media_key,parent_id,is_hidden",
+                    "limit": "1",
+                },
+            )
+            if st_p != 200:
+                return 503 if st_p in (404, 502, 503, 504) else 500, {
+                    "error": self._describe_sb_error(st_p, p_rows, "Не удалось проверить комментарий для ответа")
+                }
+            if not isinstance(p_rows, list) or not p_rows:
+                return 404, {"error": "Комментарий для ответа не найден"}
+            p_row = p_rows[0]
+            if bool(p_row.get("is_hidden")):
+                return 404, {"error": "Комментарий для ответа недоступен"}
+            if str(p_row.get("media_key") or "").strip() != media_key:
+                return 400, {"error": "Нельзя ответить на комментарий к другому видео"}
+            existing_parent = self._parse_uuid_str(p_row.get("parent_id"))
+            root_parent_id = existing_parent or self._parse_uuid_str(p_row.get("id")) or req_pid
 
         ok_cd, retry_cd = self.limiter.allow(f"cmt_cd:{uid}", 1, 5)
         if not ok_cd:
@@ -1817,17 +2081,22 @@ class SupabaseAuthManager:
         user_id = uid
         ser = self.serialize_user(user)
         author_name = _sanitize_comment_author((ser or {}).get("display_name") or "")
+        avatar_url = _sanitize_avatar_url((ser or {}).get("avatar_url"))
+
+        payload_body: dict[str, Any] = {
+            "media_key": media_key,
+            "user_id": user_id,
+            "author_name": author_name,
+            "body": body,
+            "voter_hash": voter_hash,
+        }
+        if root_parent_id:
+            payload_body["parent_id"] = root_parent_id
 
         st, created = await self._sb_request(
             "POST",
             "media_comments",
-            json_body={
-                "media_key": media_key,
-                "user_id": user_id,
-                "author_name": author_name,
-                "body": body,
-                "voter_hash": voter_hash,
-            },
+            json_body=payload_body,
             prefer="return=representation",
         )
         if st not in (200, 201) or not isinstance(created, list) or not created:
@@ -1840,6 +2109,7 @@ class SupabaseAuthManager:
             created[0],
             viewer_user_id=user_id,
             viewer_voter_hash=voter_hash,
+            explicit_avatar_url=avatar_url or "",
         )
         return 201, {"ok": True, "comment": comment}
 
@@ -1853,10 +2123,11 @@ class SupabaseAuthManager:
     ) -> tuple[int, dict[str, Any]]:
         if not self.is_configured:
             return 503, {"error": "База данных ещё не настроена"}
-        if not user_id or not UUID_RE.match(user_id):
+        uid = self._parse_uuid_str(user_id)
+        if not uid:
             return 401, {"error": "Войдите в аккаунт, чтобы удалить комментарий"}
-        comment_id = str(comment_id_raw or "").strip()
-        if not UUID_RE.match(comment_id):
+        comment_id = self._parse_uuid_str(comment_id_raw)
+        if not comment_id:
             return 400, {"error": "Некорректный ID комментария"}
         if client_ip:
             ok_ip, _ = self.limiter.allow(f"cmt_del_ip:{client_ip}", 25, 60)
@@ -1880,10 +2151,10 @@ class SupabaseAuthManager:
             return 404, {"error": "Комментарий не найден"}
 
         row = rows[0]
-        row_uid = str(row.get("user_id") or "").strip() or None
+        row_uid = self._parse_uuid_str(row.get("user_id")) or None
         row_vh = str(row.get("voter_hash") or "")
         if row_uid:
-            is_owner = bool(user_id and row_uid == user_id)
+            is_owner = bool(uid and row_uid == uid)
         else:
             is_owner = bool(voter_hash and row_vh and hmac.compare_digest(row_vh, voter_hash))
         if not is_owner:
@@ -1899,4 +2170,3 @@ class SupabaseAuthManager:
                 "error": self._describe_sb_error(st_d, data_d, "Не удалось удалить комментарий")
             }
         return 200, {"ok": True, "id": comment_id}
-

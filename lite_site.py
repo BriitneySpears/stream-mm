@@ -268,14 +268,32 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #222;color:#ededed}
 .cmt-submit:hover{background:#d93f76;border-color:#d93f76}
 .cmt-submit:disabled{opacity:.55;cursor:wait}
 .cmt-list{display:flex;flex-direction:column;gap:8px}
-.cmt-item{padding:10px 12px;background:#050505;border:1px solid #1b1b1b}
-.cmt-item-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 5px}
+.cmt-thread{display:flex;flex-direction:column;gap:6px}
+.cmt-item{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;background:#050505;border:1px solid #1b1b1b}
+.cmt-item.is-reply{background:#030303;border-color:#181818}
+.cmt-avatar{width:32px;height:32px;border-radius:50%;flex:none;background:#141414;border:1px solid #262626;color:#ee5087;font:700 13px/1 inherit;display:flex;align-items:center;justify-content:center;overflow:hidden;text-transform:uppercase;user-select:none}
+.cmt-avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.cmt-main{min-width:0;flex:1}
+.cmt-item-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 4px}
 .cmt-author{font-weight:700;font-size:13px;color:#f2f2f2}
 .cmt-badge{font-size:10.5px;font-weight:700;color:#ee5087;border:1px solid #4a1d2d;padding:1px 5px;text-transform:uppercase;letter-spacing:.03em}
 .cmt-date{font-size:11.5px;color:#707070;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .cmt-del{margin-left:auto;background:transparent;border:0;color:#777;font:12px/1.2 inherit;cursor:pointer;padding:2px 4px;text-decoration:underline}
 .cmt-del:hover{color:#ff6e84}
 .cmt-body{margin:0;font-size:13.5px;line-height:1.5;color:#dcdcdc;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.cmt-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+.cmt-act-btn{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;font:600 12px/1.2 inherit;border:1px solid #222;background:#0a0a0a;color:#b8b8b8;cursor:pointer;white-space:nowrap}
+.cmt-act-btn:hover{border-color:#ee5087;color:#fff}
+.cmt-act-btn.active-like{background:#181016;border-color:#ee5087;color:#ff6ea1}
+.cmt-act-btn.active-dislike{background:#181212;border-color:#666;color:#fff}
+.cmt-act-btn:disabled{opacity:.55;cursor:wait}
+.cmt-replies{display:flex;flex-direction:column;gap:6px;margin-left:18px;padding-left:10px;border-left:2px solid #222}
+.cmt-reply-form{display:flex;flex-direction:column;gap:6px;margin:2px 0 0 18px;padding:10px;background:#050505;border:1px solid #242424}
+.cmt-reply-form .cmt-text{min-height:56px}
+.cmt-reply-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.cmt-reply-btns{display:flex;align-items:center;gap:6px}
+.cmt-cancel{padding:6px 12px;font:600 12.5px/1.2 inherit;background:transparent;color:#999;border:1px solid #2a2a2a;cursor:pointer}
+.cmt-cancel:hover{color:#fff;border-color:#555}
 .cmt-empty{padding:14px 12px;border:1px dashed #1f1f1f;color:#777;font-size:13px;text-align:center}
 .cmt-auth-note{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px;background:#050505;border:1px solid #1e1e1e;margin:0 0 14px;font-size:13px;color:#b8b8b8}
 .cmt-login-btn{display:inline-flex;align-items:center;padding:6px 14px;background:#ee5087;color:#fff!important;text-decoration:none!important;font:600 12.5px/1.2 inherit;border:1px solid #ee5087;white-space:nowrap}
@@ -345,6 +363,8 @@ def _render_shell(
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
 <link rel="shortcut icon" href="/favicon.ico" />
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+<link rel="stylesheet" href="/assets/kino_player.css" />
+<script src="/assets/kino_player.js"></script>
 <title>{_esc(title)}</title>
 <meta name="description" content="{_esc(_truncate(description, 158))}" />
 <meta name="robots" content="{_esc(robots)}" />
@@ -825,6 +845,7 @@ def render_detail_page(
   var extSeasons = [];
   var extVoList = [];
   var hlsInst = null;
+  var kpInst = null;
   var sdkLoaded = false;
   var adTimer = null;
   var adWatchdog = null;
@@ -861,6 +882,7 @@ def render_detail_page(
   }}
   function cleanBox(){{
     clearAdTimers();
+    if (kpInst) {{ try {{ kpInst.destroy(); }} catch(e){{}} kpInst = null; }}
     if (hlsInst) {{ try {{ hlsInst.destroy(); }} catch(e){{}} hlsInst = null; }}
     box.innerHTML = "";
   }}
@@ -871,9 +893,21 @@ def render_detail_page(
     s.onload = cb;
     document.head.appendChild(s);
   }}
-  function mountP1Main(url){{
+  function mountP1Main(url, autoPlay){{
     cleanBox();
     if (!url) {{ box.innerHTML = '<div class="player-msg">Видеопоток недоступен</div>'; return; }}
+    if (window.KinoPlayer && typeof window.KinoPlayer.mount === "function") {{
+      var pTitle = CFG.h1Text || "";
+      if (CFG.isSerial && curS && curE) pTitle += " · " + curS + " сезон, " + curE + " серия";
+      kpInst = window.KinoPlayer.mount(box, {{
+        src: url,
+        title: pTitle,
+        poster: CFG.poster || "",
+        accent: "#ee5087",
+        autoplay: Boolean(autoPlay)
+      }});
+      return;
+    }}
     var v = document.createElement("video");
     v.controls = true; v.playsInline = true; v.preload = "metadata";
     if (CFG.poster) v.poster = CFG.poster;
@@ -971,7 +1005,7 @@ def render_detail_page(
       try {{ localStorage.setItem("kino_ad_last_ts", String(Date.now())); }} catch(e){{}}
       if (wasSkip) sendAdEvent("skip");
       try {{ av.pause(); av.removeAttribute("src"); av.load(); }} catch(e){{}}
-      if (mode === "p1") mountP1Main(url);
+      if (mode === "p1") mountP1Main(url, true);
     }}
     function startCountdown(){{
       if (adTimer || rem <= 0) return;
@@ -1326,6 +1360,249 @@ def render_detail_page(
       return dt.toLocaleString("ru-RU", {{day:"2-digit", month:"2-digit", year:"numeric", hour:"2-digit", minute:"2-digit"}});
     }} catch(e){{ return ""; }}
   }}
+  var activeReplyRootId = null;
+  var activeReplyMention = "";
+  var cmtVoteBusy = {{}};
+
+  function safeAvatarUrl(raw){{
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^\\/api\\/avatar\\/tg\\/\\d+$/.test(s)) return s;
+    if (/^https:\\/\\//i.test(s) && s.length <= 500) return s;
+    return "";
+  }}
+  function makeAvatarEl(name, rawUrl){{
+    var wrap = document.createElement("div");
+    wrap.className = "cmt-avatar";
+    var ch = (String(name || "Г").trim().charAt(0) || "Г").toUpperCase();
+    var u = safeAvatarUrl(rawUrl);
+    if (u) {{
+      var img = document.createElement("img");
+      img.src = u;
+      img.alt = "";
+      img.loading = "lazy";
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.onerror = function(){{ wrap.textContent = ch; }};
+      wrap.appendChild(img);
+    }} else {{
+      wrap.textContent = ch;
+    }}
+    return wrap;
+  }}
+  function sendCommentVote(commentId, targetVal){{
+    var cid = String(commentId || "").trim();
+    if (!cid || cmtVoteBusy[cid]) return;
+    var found = curComments.find(function(x){{ return String(x.id) === cid; }});
+    var prevVote = found ? (Number(found.user_vote) || 0) : 0;
+    var nextVote = (prevVote === targetVal) ? 0 : targetVal;
+    cmtVoteBusy[cid] = true;
+    fetch("/api/media/comments/" + encodeURIComponent(cid) + "/rate", {{
+      method: "POST",
+      credentials: "same-origin",
+      headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
+      body: JSON.stringify({{vote: nextVote}})
+    }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+      if (res.ok && res.data) {{
+        curComments = curComments.map(function(x){{
+          if (String(x.id) !== cid) return x;
+          var copy = Object.assign({{}}, x);
+          copy.likes = Math.max(0, Number(res.data.likes) || 0);
+          copy.dislikes = Math.max(0, Number(res.data.dislikes) || 0);
+          copy.user_vote = (res.data.user_vote === 1 || res.data.user_vote === -1) ? res.data.user_vote : 0;
+          return copy;
+        }});
+        renderComments(curComments);
+      }} else {{
+        setCmtMsg((res.data && res.data.error) || "Не удалось оценить комментарий", "err");
+      }}
+    }}).catch(function(){{
+      setCmtMsg("Ошибка сети при оценке комментария", "err");
+    }}).finally(function(){{
+      delete cmtVoteBusy[cid];
+    }});
+  }}
+  function buildCommentItem(c, rootId, isReply){{
+    var item = document.createElement("article");
+    item.className = "cmt-item" + (isReply ? " is-reply" : "");
+    item.appendChild(makeAvatarEl(c.author_name, c.avatar_url));
+
+    var main = document.createElement("div");
+    main.className = "cmt-main";
+
+    var top = document.createElement("div");
+    top.className = "cmt-item-top";
+    var author = document.createElement("span");
+    author.className = "cmt-author";
+    author.textContent = String(c.author_name || "Гость");
+    top.appendChild(author);
+    if (c.is_verified) {{
+      var badge = document.createElement("span");
+      badge.className = "cmt-badge";
+      badge.textContent = "профиль";
+      top.appendChild(badge);
+    }}
+    var dtTxt = formatDateRu(c.created_at);
+    if (dtTxt) {{
+      var dt = document.createElement("span");
+      dt.className = "cmt-date";
+      dt.textContent = dtTxt;
+      top.appendChild(dt);
+    }}
+    if (c.is_own && c.id) {{
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "cmt-del";
+      del.textContent = "Удалить";
+      var armed = false;
+      var armTimer = null;
+      del.onclick = function(){{
+        if (!armed) {{
+          armed = true;
+          del.textContent = "Точно удалить?";
+          armTimer = setTimeout(function(){{ armed = false; del.textContent = "Удалить"; }}, 4000);
+          return;
+        }}
+        if (armTimer) clearTimeout(armTimer);
+        del.disabled = true;
+        fetch("/api/media/comments/" + encodeURIComponent(String(c.id)), {{
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: {{"X-Requested-With": "fetch"}}
+        }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+          if (res.ok) {{
+            var delId = String(c.id);
+            renderComments(curComments.filter(function(x){{ return String(x.id) !== delId && String(x.parent_id || "") !== delId; }}));
+            setCmtMsg("Комментарий удалён", "ok");
+          }} else {{
+            del.disabled = false;
+            armed = false;
+            del.textContent = "Удалить";
+            setCmtMsg((res.data && res.data.error) || "Не удалось удалить", "err");
+          }}
+        }}).catch(function(){{
+          del.disabled = false;
+          armed = false;
+          del.textContent = "Удалить";
+          setCmtMsg("Ошибка сети", "err");
+        }});
+      }};
+      top.appendChild(del);
+    }}
+    var body = document.createElement("p");
+    body.className = "cmt-body";
+    body.textContent = String(c.body || "");
+
+    var actions = document.createElement("div");
+    actions.className = "cmt-actions";
+    var uv = Number(c.user_vote) || 0;
+    var bLike = document.createElement("button");
+    bLike.type = "button";
+    bLike.className = "cmt-act-btn" + (uv === 1 ? " active-like" : "");
+    bLike.setAttribute("aria-pressed", uv === 1 ? "true" : "false");
+    bLike.textContent = "👍 " + String(Math.max(0, Number(c.likes) || 0));
+    bLike.onclick = function(){{ sendCommentVote(c.id, 1); }};
+    actions.appendChild(bLike);
+
+    var bDis = document.createElement("button");
+    bDis.type = "button";
+    bDis.className = "cmt-act-btn" + (uv === -1 ? " active-dislike" : "");
+    bDis.setAttribute("aria-pressed", uv === -1 ? "true" : "false");
+    bDis.textContent = "👎 " + String(Math.max(0, Number(c.dislikes) || 0));
+    bDis.onclick = function(){{ sendCommentVote(c.id, -1); }};
+    actions.appendChild(bDis);
+
+    if (isSignedIn && rootId) {{
+      var bRep = document.createElement("button");
+      bRep.type = "button";
+      bRep.className = "cmt-act-btn";
+      bRep.textContent = "Ответить";
+      bRep.onclick = function(){{
+        activeReplyRootId = String(rootId);
+        activeReplyMention = isReply && c.author_name ? ("@" + String(c.author_name) + ", ") : "";
+        renderComments(curComments);
+      }};
+      actions.appendChild(bRep);
+    }}
+
+    main.appendChild(top);
+    main.appendChild(body);
+    main.appendChild(actions);
+    item.appendChild(main);
+    return item;
+  }}
+  function buildReplyForm(rootId){{
+    var form = document.createElement("form");
+    form.className = "cmt-reply-form";
+    form.autocomplete = "off";
+    var ta = document.createElement("textarea");
+    ta.className = "cmt-text";
+    ta.maxLength = 1000;
+    ta.placeholder = "Напишите ответ...";
+    ta.value = activeReplyMention || "";
+    var foot = document.createElement("div");
+    foot.className = "cmt-reply-actions";
+    var rMsg = document.createElement("span");
+    rMsg.className = "cmt-msg";
+    var btns = document.createElement("div");
+    btns.className = "cmt-reply-btns";
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "cmt-cancel";
+    cancelBtn.textContent = "Отмена";
+    cancelBtn.onclick = function(){{
+      activeReplyRootId = null;
+      activeReplyMention = "";
+      renderComments(curComments);
+    }};
+    var subBtn = document.createElement("button");
+    subBtn.type = "submit";
+    subBtn.className = "cmt-submit";
+    subBtn.textContent = "Ответить";
+    btns.appendChild(cancelBtn);
+    btns.appendChild(subBtn);
+    foot.appendChild(rMsg);
+    foot.appendChild(btns);
+    form.appendChild(ta);
+    form.appendChild(foot);
+    form.onsubmit = function(ev){{
+      ev.preventDefault();
+      var txt = ta.value.trim();
+      if (txt.length < 2) {{ rMsg.className = "cmt-msg err"; rMsg.textContent = "Минимум 2 символа"; return; }}
+      subBtn.disabled = true;
+      rMsg.className = "cmt-msg";
+      rMsg.textContent = "Отправка...";
+      fetch("/api/media/comments", {{
+        method: "POST",
+        credentials: "same-origin",
+        headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
+        body: JSON.stringify({{media_key: mediaKey, body: txt, parent_id: rootId}})
+      }}).then(function(r){{ return r.json().then(function(d){{ return {{status: r.status, ok: r.ok, data: d}}; }}); }}).then(function(res){{
+        if (res.ok && res.data && res.data.comment) {{
+          activeReplyRootId = null;
+          activeReplyMention = "";
+          renderComments([res.data.comment].concat(curComments));
+          setCmtMsg("Ответ опубликован", "ok");
+        }} else if (res.status === 401) {{
+          applyAuthUi(null);
+          activeReplyRootId = null;
+          renderComments(curComments);
+          setCmtMsg("Войдите в аккаунт, чтобы ответить", "err");
+        }} else {{
+          rMsg.className = "cmt-msg err";
+          rMsg.textContent = (res.data && res.data.error) || "Не удалось отправить ответ";
+          subBtn.disabled = false;
+        }}
+      }}).catch(function(){{
+        rMsg.className = "cmt-msg err";
+        rMsg.textContent = "Ошибка сети";
+        subBtn.disabled = false;
+      }});
+    }};
+    setTimeout(function(){{
+      try {{ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }} catch(e){{}}
+    }}, 10);
+    return form;
+  }}
   function renderComments(list){{
     curComments = Array.isArray(list) ? list : [];
     if (cmtCount) cmtCount.textContent = String(curComments.length);
@@ -1338,73 +1615,38 @@ def render_detail_page(
       cmtList.appendChild(empty);
       return;
     }}
+    var byId = {{}};
+    curComments.forEach(function(c){{ if (c && c.id) byId[String(c.id)] = c; }});
+    var roots = [];
+    var repliesByRoot = {{}};
     curComments.forEach(function(c){{
-      var item = document.createElement("article");
-      item.className = "cmt-item";
-      var top = document.createElement("div");
-      top.className = "cmt-item-top";
-      var author = document.createElement("span");
-      author.className = "cmt-author";
-      author.textContent = String(c.author_name || "Гость");
-      top.appendChild(author);
-      if (c.is_verified) {{
-        var badge = document.createElement("span");
-        badge.className = "cmt-badge";
-        badge.textContent = "профиль";
-        top.appendChild(badge);
+      if (!c) return;
+      var pid = c.parent_id ? String(c.parent_id) : "";
+      if (pid && byId[pid]) {{
+        if (!repliesByRoot[pid]) repliesByRoot[pid] = [];
+        repliesByRoot[pid].push(c);
+      }} else {{
+        roots.push(c);
       }}
-      var dtTxt = formatDateRu(c.created_at);
-      if (dtTxt) {{
-        var dt = document.createElement("span");
-        dt.className = "cmt-date";
-        dt.textContent = dtTxt;
-        top.appendChild(dt);
+    }});
+    roots.forEach(function(root){{
+      var rid = String(root.id || "");
+      var thread = document.createElement("div");
+      thread.className = "cmt-thread";
+      thread.appendChild(buildCommentItem(root, rid, false));
+      var reps = (repliesByRoot[rid] || []).slice().sort(function(a, b){{
+        return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      }});
+      if (reps.length) {{
+        var rBox = document.createElement("div");
+        rBox.className = "cmt-replies";
+        reps.forEach(function(rep){{ rBox.appendChild(buildCommentItem(rep, rid, true)); }});
+        thread.appendChild(rBox);
       }}
-      if (c.is_own && c.id) {{
-        var del = document.createElement("button");
-        del.type = "button";
-        del.className = "cmt-del";
-        del.textContent = "Удалить";
-        var armed = false;
-        var armTimer = null;
-        del.onclick = function(){{
-          if (!armed) {{
-            armed = true;
-            del.textContent = "Точно удалить?";
-            armTimer = setTimeout(function(){{ armed = false; del.textContent = "Удалить"; }}, 4000);
-            return;
-          }}
-          if (armTimer) clearTimeout(armTimer);
-          del.disabled = true;
-          fetch("/api/media/comments/" + encodeURIComponent(String(c.id)), {{
-            method: "DELETE",
-            credentials: "same-origin",
-            headers: {{"X-Requested-With": "fetch"}}
-          }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
-            if (res.ok) {{
-              renderComments(curComments.filter(function(x){{ return String(x.id) !== String(c.id); }}));
-              setCmtMsg("Комментарий удалён", "ok");
-            }} else {{
-              del.disabled = false;
-              armed = false;
-              del.textContent = "Удалить";
-              setCmtMsg((res.data && res.data.error) || "Не удалось удалить", "err");
-            }}
-          }}).catch(function(){{
-            del.disabled = false;
-            armed = false;
-            del.textContent = "Удалить";
-            setCmtMsg("Ошибка сети", "err");
-          }});
-        }};
-        top.appendChild(del);
+      if (isSignedIn && activeReplyRootId && activeReplyRootId === rid) {{
+        thread.appendChild(buildReplyForm(rid));
       }}
-      var body = document.createElement("p");
-      body.className = "cmt-body";
-      body.textContent = String(c.body || "");
-      item.appendChild(top);
-      item.appendChild(body);
-      cmtList.appendChild(item);
+      cmtList.appendChild(thread);
     }});
   }}
   function loadFeedback(){{
@@ -1423,9 +1665,9 @@ def render_detail_page(
         }}
         return;
       }}
+      applyAuthUi(res.data.viewer || null);
       renderRating(res.data.likes, res.data.dislikes, res.data.user_vote);
       renderComments(res.data.comments || []);
-      applyAuthUi(res.data.viewer || null);
     }}).catch(function(){{
       if (cmtList) {{
         cmtList.innerHTML = "";

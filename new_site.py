@@ -179,6 +179,8 @@ def render_new_site_html(
 <meta property="og:title" content="Kino+ — Популярные фильмы и плеер" />
 <meta property="og:description" content="Минималистичный каталог фильмов, сериалов и аниме с быстрым плеером." />
 <meta property="og:url" content="{safe_canonical}" />
+<link rel="stylesheet" href="/assets/kino_player.css" />
+<script src="/assets/kino_player.js"></script>
 <script type="application/ld+json">{ld_json}</script>
 <style>
 :root {{
@@ -610,8 +612,28 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }}
 .cmt-submit:disabled {{ opacity: 0.55; cursor: wait; }}
 .cmt-list {{ display: flex; flex-direction: column; }}
-.cmt-item {{ padding: 12px 2px; border-bottom: 1px solid var(--line); }}
-.cmt-top {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }}
+.cmt-thread {{ border-bottom: 1px solid var(--line); padding: 12px 2px; }}
+.cmt-item {{ display: flex; gap: 11px; align-items: flex-start; }}
+.cmt-item.is-reply {{ padding-top: 10px; }}
+.cmt-avatar {{
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--surface-soft);
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  text-transform: uppercase;
+  user-select: none;
+}}
+.cmt-avatar img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+.cmt-main {{ min-width: 0; flex: 1; }}
+.cmt-top {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 3px; }}
 .cmt-author {{ font-size: 14px; font-weight: 700; color: var(--ink); }}
 .cmt-date {{ font-size: 12.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }}
 .cmt-del {{
@@ -622,10 +644,63 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-size: 12.5px;
   cursor: pointer;
   padding: 4px 8px;
-  min-height: 32px;
+  min-height: 30px;
 }}
 .cmt-del:hover {{ color: var(--danger); }}
 .cmt-body {{ margin: 0; font-size: 14.5px; line-height: 1.52; color: #26272e; white-space: pre-wrap; overflow-wrap: anywhere; }}
+.cmt-actions {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }}
+.cmt-act-btn {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), transform 0.18s var(--spring);
+}}
+.cmt-act-btn:hover {{ background: #e6e6e3; color: var(--ink); }}
+.cmt-act-btn:active {{ transform: scale(0.94); }}
+.cmt-act-btn.active {{ background: var(--surface-active); color: var(--accent); }}
+.cmt-act-btn:disabled {{ opacity: 0.55; cursor: wait; transform: none; }}
+.cmt-replies {{
+  margin: 8px 0 0 20px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}}
+.cmt-reply-form {{
+  margin: 10px 0 0 20px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}}
+.cmt-reply-form .cmt-input {{ min-height: 60px; }}
+.cmt-reply-btns {{ display: flex; align-items: center; gap: 8px; }}
+.cmt-cancel {{
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--radius-btn);
+  background: var(--surface-soft);
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}}
+.cmt-cancel:hover {{ background: #e5e5e1; color: var(--ink); }}
 
 /* Profile view */
 .profile-card {{
@@ -1201,7 +1276,11 @@ window.__KINO_NEW_INIT__ = {seed_json};
     userPickedEp: false,
     userVote: 0,
     comments: [],
+    replyRootId: null,
+    replyMention: "",
+    cmtVoteBusy: {{}},
     hlsInst: null,
+    kpInst: null,
     sdkState: "idle",
     sdkCbs: [],
     p2MountedKey: "",
@@ -1617,6 +1696,7 @@ window.__KINO_NEW_INIT__ = {seed_json};
   }}
   function cleanStage(){{
     clearP2Watchdog();
+    if (state.kpInst) {{ try {{ state.kpInst.destroy(); }} catch(e){{}} state.kpInst = null; }}
     if (state.hlsInst) {{ try {{ state.hlsInst.destroy(); }} catch(e){{}} state.hlsInst = null; }}
     $("playerStage").innerHTML = "";
   }}
@@ -1693,11 +1773,23 @@ window.__KINO_NEW_INIT__ = {seed_json};
     var url = getP1Url();
     if (!url) {{ showStageMsg("Плеер 1 недоступен для этого видео", false); return; }}
     cleanStage();
+    var bg = safeUrl(state.item && (state.item.backdrop || state.item.poster));
+    if (window.KinoPlayer && typeof window.KinoPlayer.mount === "function") {{
+      var pTitle = String((state.item && state.item.title) || "");
+      if (isSerialItem(state.item)) pTitle += " · " + state.season + " сезон, " + state.episode + " серия";
+      state.kpInst = window.KinoPlayer.mount($("playerStage"), {{
+        src: url,
+        title: pTitle,
+        poster: bg || "",
+        accent: "#2997ff",
+        autoplay: false
+      }});
+      return;
+    }}
     var v = document.createElement("video");
     v.controls = true;
     v.playsInline = true;
     v.preload = "metadata";
-    var bg = safeUrl(state.item && (state.item.backdrop || state.item.poster));
     if (bg) v.poster = bg;
     $("playerStage").appendChild(v);
     if (/\\.m3u8($|\\?)/i.test(url) && !v.canPlayType("application/vnd.apple.mpegurl")) {{
@@ -1929,6 +2021,195 @@ window.__KINO_NEW_INIT__ = {seed_json};
     $("btnDislike").classList.toggle("active", state.userVote === -1);
     $("btnDislike").setAttribute("aria-pressed", state.userVote === -1 ? "true" : "false");
   }}
+  function safeAvatarUrl(raw){{
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^\\/api\\/avatar\\/tg\\/\\d+$/.test(s)) return s;
+    if (/^https:\\/\\//i.test(s) && s.length <= 500) return s;
+    return "";
+  }}
+  function makeCmtAvatar(name, rawUrl){{
+    var av = el("div", "cmt-avatar");
+    var ch = (String(name || "П").trim().charAt(0) || "П").toUpperCase();
+    var u = safeAvatarUrl(rawUrl);
+    if (u) {{
+      var img = document.createElement("img");
+      img.src = u;
+      img.alt = "";
+      img.loading = "lazy";
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.onerror = function(){{ av.textContent = ch; }};
+      av.appendChild(img);
+    }} else {{
+      av.textContent = ch;
+    }}
+    return av;
+  }}
+  function sendCommentVote(commentId, targetVal){{
+    var cid = String(commentId || "").trim();
+    if (!cid || state.cmtVoteBusy[cid]) return;
+    var found = state.comments.find(function(x){{ return String(x.id) === cid; }});
+    var prevVote = found ? (Number(found.user_vote) || 0) : 0;
+    var nextVote = (prevVote === targetVal) ? 0 : targetVal;
+    state.cmtVoteBusy[cid] = true;
+    fetch("/api/media/comments/" + encodeURIComponent(cid) + "/rate", {{
+      method: "POST",
+      credentials: "same-origin",
+      headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
+      body: JSON.stringify({{vote: nextVote}})
+    }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, d: d}}; }}); }})
+      .then(function(res){{
+        if (res.ok && res.d) {{
+          state.comments = state.comments.map(function(x){{
+            if (String(x.id) !== cid) return x;
+            var copy = Object.assign({{}}, x);
+            copy.likes = Math.max(0, Number(res.d.likes) || 0);
+            copy.dislikes = Math.max(0, Number(res.d.dislikes) || 0);
+            copy.user_vote = (res.d.user_vote === 1 || res.d.user_vote === -1) ? res.d.user_vote : 0;
+            return copy;
+          }});
+          renderComments(state.comments);
+        }} else {{
+          showToast((res.d && res.d.error) || "Не удалось оценить");
+        }}
+      }}).catch(function(){{ showToast("Ошибка сети"); }})
+      .finally(function(){{ delete state.cmtVoteBusy[cid]; }});
+  }}
+  function buildCommentItem(c, rootId, isReply, signedIn){{
+    var row = el("article", "cmt-item" + (isReply ? " is-reply" : ""));
+    row.appendChild(makeCmtAvatar(c.author_name, c.avatar_url));
+    var main = el("div", "cmt-main");
+    var top = el("div", "cmt-top");
+    top.appendChild(el("span", "cmt-author", c.author_name || "Пользователь"));
+    var dt = fmtDate(c.created_at);
+    if (dt) top.appendChild(el("span", "cmt-date", dt));
+    if (c.is_own && c.id) {{
+      var del = el("button", "cmt-del", "Удалить");
+      del.type = "button";
+      var armed = false;
+      var armT = null;
+      del.onclick = function(){{
+        if (!armed) {{
+          armed = true;
+          del.textContent = "Точно?";
+          armT = setTimeout(function(){{ armed = false; del.textContent = "Удалить"; }}, 3500);
+          return;
+        }}
+        if (armT) clearTimeout(armT);
+        fetch("/api/media/comments/" + encodeURIComponent(String(c.id)), {{
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: {{"X-Requested-With": "fetch"}}
+        }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, d: d}}; }}); }})
+          .then(function(res){{
+            if (res.ok) {{
+              var delId = String(c.id);
+              renderComments(state.comments.filter(function(x){{ return String(x.id) !== delId && String(x.parent_id || "") !== delId; }}));
+              showToast("Комментарий удалён");
+            }} else showToast((res.d && res.d.error) || "Не удалось удалить");
+          }}).catch(function(){{ showToast("Ошибка сети"); }});
+      }};
+      top.appendChild(del);
+    }}
+    main.appendChild(top);
+    main.appendChild(el("p", "cmt-body", c.body || ""));
+
+    var actions = el("div", "cmt-actions");
+    var uv = Number(c.user_vote) || 0;
+    var bLike = el("button", "cmt-act-btn" + (uv === 1 ? " active" : ""), "👍 " + String(Math.max(0, Number(c.likes) || 0)));
+    bLike.type = "button";
+    bLike.setAttribute("aria-pressed", uv === 1 ? "true" : "false");
+    bLike.onclick = function(){{ sendCommentVote(c.id, 1); }};
+    actions.appendChild(bLike);
+
+    var bDis = el("button", "cmt-act-btn" + (uv === -1 ? " active" : ""), "👎 " + String(Math.max(0, Number(c.dislikes) || 0)));
+    bDis.type = "button";
+    bDis.setAttribute("aria-pressed", uv === -1 ? "true" : "false");
+    bDis.onclick = function(){{ sendCommentVote(c.id, -1); }};
+    actions.appendChild(bDis);
+
+    if (signedIn && rootId) {{
+      var bRep = el("button", "cmt-act-btn", "Ответить");
+      bRep.type = "button";
+      bRep.onclick = function(){{
+        state.replyRootId = String(rootId);
+        state.replyMention = isReply && c.author_name ? ("@" + String(c.author_name) + ", ") : "";
+        renderComments(state.comments);
+      }};
+      actions.appendChild(bRep);
+    }}
+    main.appendChild(actions);
+    row.appendChild(main);
+    return row;
+  }}
+  function buildReplyForm(rootId){{
+    var form = el("form", "cmt-reply-form");
+    form.autocomplete = "off";
+    var ta = el("textarea", "cmt-input");
+    ta.maxLength = 1000;
+    ta.placeholder = "Напишите ответ...";
+    ta.value = state.replyMention || "";
+    var foot = el("div", "cmt-foot");
+    var rMsg = el("span", "cmt-msg", "");
+    var btns = el("div", "cmt-reply-btns");
+    var cancelBtn = el("button", "cmt-cancel", "Отмена");
+    cancelBtn.type = "button";
+    cancelBtn.onclick = function(){{
+      state.replyRootId = null;
+      state.replyMention = "";
+      renderComments(state.comments);
+    }};
+    var subBtn = el("button", "cmt-submit", "Ответить");
+    subBtn.type = "submit";
+    btns.appendChild(cancelBtn);
+    btns.appendChild(subBtn);
+    foot.appendChild(rMsg);
+    foot.appendChild(btns);
+    form.appendChild(ta);
+    form.appendChild(foot);
+    form.onsubmit = function(ev){{
+      ev.preventDefault();
+      var mk = itemKey(state.item);
+      var txt = (ta.value || "").trim();
+      if (!mk) return;
+      if (txt.length < 2) {{ rMsg.className = "cmt-msg err"; rMsg.textContent = "Минимум 2 символа"; return; }}
+      subBtn.disabled = true;
+      rMsg.className = "cmt-msg";
+      rMsg.textContent = "Отправка...";
+      fetch("/api/media/comments", {{
+        method: "POST",
+        credentials: "same-origin",
+        headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
+        body: JSON.stringify({{media_key: mk, body: txt, parent_id: rootId}})
+      }}).then(function(r){{ return r.json().then(function(d){{ return {{status: r.status, ok: r.ok, d: d}}; }}); }})
+        .then(function(res){{
+          if (res.ok && res.d && res.d.comment) {{
+            state.replyRootId = null;
+            state.replyMention = "";
+            renderComments([res.d.comment].concat(state.comments));
+            showToast("Ответ опубликован");
+          }} else if (res.status === 401) {{
+            state.viewer = {{authenticated: false, user: null}};
+            state.replyRootId = null;
+            applyViewerUi();
+            renderComments(state.comments);
+            showToast("Войдите в аккаунт");
+          }} else {{
+            rMsg.className = "cmt-msg err";
+            rMsg.textContent = (res.d && res.d.error) || "Ошибка отправки";
+            subBtn.disabled = false;
+          }}
+        }}).catch(function(){{
+          rMsg.className = "cmt-msg err";
+          rMsg.textContent = "Ошибка сети";
+          subBtn.disabled = false;
+        }});
+    }};
+    setTimeout(function(){{
+      try {{ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }} catch(e){{}}
+    }}, 10);
+    return form;
+  }}
   function renderComments(list){{
     state.comments = Array.isArray(list) ? list : [];
     $("cmtTotal").textContent = String(state.comments.length);
@@ -1939,42 +2220,37 @@ window.__KINO_NEW_INIT__ = {seed_json};
       box.appendChild(el("div", "list-hint", "Комментариев пока нет."));
       return;
     }}
+    var signedIn = Boolean(state.viewer && state.viewer.authenticated && state.viewer.user);
+    var byId = {{}};
+    state.comments.forEach(function(c){{ if (c && c.id) byId[String(c.id)] = c; }});
+    var roots = [];
+    var repliesByRoot = {{}};
     state.comments.forEach(function(c){{
-      var row = el("article", "cmt-item");
-      var top = el("div", "cmt-top");
-      top.appendChild(el("span", "cmt-author", c.author_name || "Пользователь"));
-      var dt = fmtDate(c.created_at);
-      if (dt) top.appendChild(el("span", "cmt-date", dt));
-      if (c.is_own && c.id) {{
-        var del = el("button", "cmt-del", "Удалить");
-        del.type = "button";
-        var armed = false;
-        var armT = null;
-        del.onclick = function(){{
-          if (!armed) {{
-            armed = true;
-            del.textContent = "Точно?";
-            armT = setTimeout(function(){{ armed = false; del.textContent = "Удалить"; }}, 3500);
-            return;
-          }}
-          if (armT) clearTimeout(armT);
-          fetch("/api/media/comments/" + encodeURIComponent(String(c.id)), {{
-            method: "DELETE",
-            credentials: "same-origin",
-            headers: {{"X-Requested-With": "fetch"}}
-          }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, d: d}}; }}); }})
-            .then(function(res){{
-              if (res.ok) {{
-                renderComments(state.comments.filter(function(x){{ return String(x.id) !== String(c.id); }}));
-                showToast("Комментарий удалён");
-              }} else showToast((res.d && res.d.error) || "Не удалось удалить");
-            }}).catch(function(){{ showToast("Ошибка сети"); }});
-        }};
-        top.appendChild(del);
+      if (!c) return;
+      var pid = c.parent_id ? String(c.parent_id) : "";
+      if (pid && byId[pid]) {{
+        if (!repliesByRoot[pid]) repliesByRoot[pid] = [];
+        repliesByRoot[pid].push(c);
+      }} else {{
+        roots.push(c);
       }}
-      row.appendChild(top);
-      row.appendChild(el("p", "cmt-body", c.body || ""));
-      box.appendChild(row);
+    }});
+    roots.forEach(function(root){{
+      var rid = String(root.id || "");
+      var thread = el("div", "cmt-thread");
+      thread.appendChild(buildCommentItem(root, rid, false, signedIn));
+      var reps = (repliesByRoot[rid] || []).slice().sort(function(a, b){{
+        return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      }});
+      if (reps.length) {{
+        var rBox = el("div", "cmt-replies");
+        reps.forEach(function(rep){{ rBox.appendChild(buildCommentItem(rep, rid, true, signedIn)); }});
+        thread.appendChild(rBox);
+      }}
+      if (signedIn && state.replyRootId && state.replyRootId === rid) {{
+        thread.appendChild(buildReplyForm(rid));
+      }}
+      box.appendChild(thread);
     }});
   }}
   function loadFeedback(){{
@@ -2346,7 +2622,7 @@ window.__KINO_NEW_INIT__ = {seed_json};
 
   fetch("/api/auth/me", {{credentials: "same-origin", cache: "no-store"}})
     .then(function(r){{ return r.ok ? r.json() : null; }})
-    .then(function(d){{ state.viewer = d; applyViewerUi(); }})
+    .then(function(d){{ state.viewer = d; applyViewerUi(); if (state.comments.length) renderComments(state.comments); }})
     .catch(function(){{}});
 
   fetch("/api/miniapp/catalog", {{credentials: "same-origin"}})

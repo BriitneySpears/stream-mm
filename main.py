@@ -15437,86 +15437,50 @@ async def handle_watch(request):
         watch_audio_html = '<div class="watch-actions" style="margin:12px 0 0;"><span style="font-size:13px;color:var(--hint);font-weight:700;">Озвучка:</span>' + "".join(pills) + "</div>"
 
     initial_video_src = intro_stream_url or stream_url
-    intro_script = f"""  <script>
+    intro_script = f"""  <script src="/assets/kino_player.js"></script>
+  <script>
     (function () {{
       var box = document.getElementById("watchPlayerBox");
-      var v = document.getElementById("watchVideo");
-      var skipBtn = document.getElementById("watchSkipIntroBtn");
-      var fsBtn = document.getElementById("watchFsBtn");
-      var zoomBtn = document.getElementById("watchZoomBtn");
-      if (!v) return;
+      if (!box || !window.KinoPlayer) return;
       var mainSrc = {json.dumps(stream_url)};
       var hasIntro = {json.dumps(bool(intro_stream_url))};
+      var initSrc = {json.dumps(initial_video_src)};
+      var titleTxt = {json.dumps(title, ensure_ascii=False)};
       var playingIntro = hasIntro;
       var introTimer = null;
-      var zoomed = false;
+
+      var skipBtn = document.createElement("button");
+      skipBtn.type = "button";
+      skipBtn.className = "kp-skip-intro";
+      skipBtn.textContent = "Пропустить заставку ›";
+      skipBtn.style.display = hasIntro ? "inline-flex" : "none";
+
+      var kp = window.KinoPlayer.mount(box, {{
+        src: initSrc,
+        title: titleTxt,
+        accent: "#df4872",
+        autoplay: true,
+        noDownload: true,
+        topExtras: [skipBtn]
+      }});
+      var v = kp && kp.video;
+      if (!v) return;
+
       function clearIntroTimer() {{
         if (introTimer) {{ clearTimeout(introTimer); introTimer = null; }}
       }}
-      function syncFsBtns() {{
-        var isFs = Boolean((box && box.classList.contains("pseudo-fs")) || document.fullscreenElement || document.webkitFullscreenElement);
-        if (fsBtn) {{
-          fsBtn.classList.toggle("active", isFs);
-          fsBtn.textContent = isFs ? "Свернуть" : "На весь экран";
-        }}
-        if (zoomBtn) {{
-          zoomBtn.classList.toggle("active", zoomed);
-          zoomBtn.textContent = zoomed ? "Обычный" : "Масштаб";
-        }}
-        if (box) box.classList.toggle("zoomed", zoomed);
-      }}
-      function exitFs() {{
-        if (box) box.classList.remove("pseudo-fs");
-        try {{
-          if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {{}});
-          else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
-        }} catch (e) {{}}
-        syncFsBtns();
-      }}
-      function enterFs() {{
-        if (!box) return;
-        var reqFs = box.requestFullscreen || box.webkitRequestFullscreen || box.mozRequestFullScreen || box.msRequestFullscreen;
-        if (reqFs && document.fullscreenEnabled !== false) {{
-          try {{
-            var r = reqFs.call(box);
-            if (r && typeof r.then === "function") {{
-              r.then(syncFsBtns).catch(function () {{
-                box.classList.add("pseudo-fs");
-                syncFsBtns();
-              }});
-              return;
-            }}
-            syncFsBtns();
-            return;
-          }} catch (e) {{}}
-        }}
-        box.classList.add("pseudo-fs");
-        syncFsBtns();
-      }}
-      if (fsBtn) fsBtn.addEventListener("click", function () {{
-        var isFs = Boolean((box && box.classList.contains("pseudo-fs")) || document.fullscreenElement || document.webkitFullscreenElement);
-        if (isFs) exitFs(); else enterFs();
-      }});
-      if (zoomBtn) zoomBtn.addEventListener("click", function () {{
-        zoomed = !zoomed;
-        syncFsBtns();
-      }});
-      document.addEventListener("fullscreenchange", syncFsBtns);
-      document.addEventListener("webkitfullscreenchange", syncFsBtns);
       function switchToMovie() {{
         if (!playingIntro) return;
         playingIntro = false;
         clearIntroTimer();
-        if (skipBtn) skipBtn.style.display = "none";
-        v.src = mainSrc;
-        var p = v.play();
-        if (p && typeof p.catch === "function") p.catch(function () {{}});
+        skipBtn.style.display = "none";
+        kp.setSource(mainSrc, false, true);
       }}
       if (hasIntro) {{
-        if (skipBtn) {{
-          skipBtn.style.display = "inline-flex";
-          skipBtn.addEventListener("click", switchToMovie);
-        }}
+        skipBtn.addEventListener("click", function (ev) {{
+          ev.stopPropagation();
+          switchToMovie();
+        }});
         introTimer = setTimeout(function () {{
           if (playingIntro && v.readyState < 2) switchToMovie();
         }}, 6000);
@@ -15538,6 +15502,7 @@ async def handle_watch(request):
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>{html.escape(title)} — Kino+</title>
+  <link rel="stylesheet" href="/assets/kino_player.css" />
   <style>
     :root {{
       --bg: #000000;
@@ -15559,16 +15524,9 @@ async def handle_watch(request):
     .watch-btn.primary {{ background: var(--accent); border-color: var(--accent); color: #ffffff; }}
     h1 {{ font-size: 18px; font-weight: 700; margin-bottom: 6px; line-height: 1.35; color: var(--text); }}
     .meta {{ font-size: 13px; color: var(--hint); margin-bottom: 14px; }}
-    .player-box {{ position: relative; width: 100%; border-radius: 22px; overflow: hidden; background: #000; border: 1px solid var(--hairline); }}
-    .player-box.pseudo-fs {{ position: fixed; inset: 0; width: 100vw; height: 100dvh; border-radius: 0; border: none; z-index: 9999; }}
-    video {{ width: 100%; max-height: 78vh; background: #000; object-fit: contain; outline: none; display: block; }}
-    .player-box.pseudo-fs video, .player-box:fullscreen video {{ height: 100%; max-height: none; }}
-    .player-box.zoomed video {{ object-fit: cover; }}
-    .watch-top-ctrls {{ position: absolute; top: 10px; right: 10px; z-index: 6; display: flex; gap: 6px; }}
-    .watch-ctrl-pill {{ min-height: 34px; padding: 0 11px; border-radius: 999px; background: rgba(16, 16, 20, 0.78); border: 1px solid rgba(255, 255, 255, 0.2); color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer; }}
-    .watch-ctrl-pill.active {{ background: var(--accent); border-color: var(--accent); }}
-    .skip-intro-btn {{ display: none; position: absolute; right: 14px; bottom: 54px; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; border-radius: 999px; background: rgba(20, 20, 23, 0.86); border: 1px solid rgba(255, 255, 255, 0.22); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer; }}
-    .skip-intro-btn:hover {{ background: var(--accent); border-color: var(--accent); }}
+    .player-box {{ position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 18px; overflow: hidden; background: #000; border: 1px solid var(--hairline); }}
+    .kp-skip-intro {{ display: inline-flex; align-items: center; padding: 5px 12px; border-radius: 999px; background: rgba(16, 16, 20, 0.82); border: 1px solid rgba(255, 255, 255, 0.24); color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; backdrop-filter: blur(10px); }}
+    .kp-skip-intro:hover {{ background: var(--accent); border-color: var(--accent); }}
   </style>
 </head>
 <body>
@@ -15586,14 +15544,7 @@ async def handle_watch(request):
     <h1>{html.escape(title)}</h1>
     <div class="meta">{html.escape(meta_text)}</div>
     {_build_watch_extras_html(meta)}
-    <div class="player-box" id="watchPlayerBox">
-      <video id="watchVideo" src="{html.escape(initial_video_src)}" controls controlsList="nodownload" oncontextmenu="return false;" playsinline webkit-playsinline x5-playsinline="true" x5-video-player-type="h5-page" x5-video-player-fullscreen="true" autoplay preload="metadata"></video>
-      <div class="watch-top-ctrls">
-        <button class="watch-ctrl-pill" id="watchZoomBtn" type="button">Масштаб</button>
-        <button class="watch-ctrl-pill" id="watchFsBtn" type="button">На весь экран</button>
-      </div>
-      <button class="skip-intro-btn" id="watchSkipIntroBtn" type="button">Пропустить заставку ›</button>
-    </div>
+    <div class="player-box" id="watchPlayerBox"></div>
     {watch_audio_html}
   </div>
 {intro_script}
@@ -18261,6 +18212,42 @@ async def handle_kino_logo_light_asset(request):
     return web.Response(status=404)
 
 
+_static_asset_cache: dict[str, bytes] = {}
+
+
+def _make_static_asset_handler(filename: str, content_type: str):
+    async def _handler(request):
+        data = _static_asset_cache.get(filename)
+        if data is None:
+            asset_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "public",
+                "assets",
+                filename,
+            )
+            try:
+                with open(asset_path, "rb") as f:
+                    data = f.read()
+            except Exception:
+                data = b""
+            _static_asset_cache[filename] = data
+        if data:
+            return web.Response(
+                body=data,
+                content_type=content_type,
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return web.Response(status=404)
+
+    return _handler
+
+
+handle_kino_play_white_asset = _make_static_asset_handler("kino_play_white.png", "image/png")
+handle_kino_play_black_asset = _make_static_asset_handler("kino_play_black.png", "image/png")
+handle_kino_player_css_asset = _make_static_asset_handler("kino_player.css", "text/css")
+handle_kino_player_js_asset = _make_static_asset_handler("kino_player.js", "application/javascript")
+
+
 async def handle_poster_wall_asset(request):
     global _poster_wall_cache
     if _poster_wall_cache is None:
@@ -19283,7 +19270,7 @@ async def handle_embed_player(request):
         "Content-Security-Policy": "frame-ancestors " + " ".join(dict.fromkeys(ancestors)),
     }
 
-    wm_html = "" if (ctx.get("limits") or {}).get("hide_watermark") else '<div class="wm" aria-hidden="true">Kino+</div>'
+    wm_text = "" if (ctx.get("limits") or {}).get("hide_watermark") else "Kino+"
     page_html = f"""<!doctype html>
 <html lang="ru">
 <head>
@@ -19291,96 +19278,42 @@ async def handle_embed_player(request):
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="robots" content="noindex,nofollow,noarchive" />
   <title>{html.escape(title_txt)}</title>
+  <link rel="stylesheet" href="/assets/kino_player.css" />
   <style>
     *{{box-sizing:border-box}}
     html,body{{margin:0;padding:0;width:100%;height:100%;background:#000;color:#fff;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}}
-    .wrap{{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#000}}
-    video{{width:100%;height:100%;object-fit:contain;background:#000}}
-    .bar{{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:8px;padding:10px 12px;background:linear-gradient(180deg,rgba(0,0,0,.78),rgba(0,0,0,0));opacity:1;transition:opacity .25s;z-index:5;flex-wrap:wrap}}
-    .wrap.idle .bar{{opacity:0;pointer-events:none}}
-    .title{{font-size:13px;font-weight:700;margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw;text-shadow:0 1px 4px rgba(0,0,0,.7)}}
-    select{{background:rgba(18,18,22,.82);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:8px;padding:5px 8px;font-size:12px;font-weight:600;outline:none;cursor:pointer;backdrop-filter:blur(8px)}}
-    select option{{background:#141418;color:#fff}}
-    .wm{{position:absolute;right:14px;bottom:56px;font-size:11px;font-weight:800;letter-spacing:.04em;color:#fff;opacity:.28;pointer-events:none;user-select:none;text-shadow:0 1px 4px rgba(0,0,0,.85);z-index:4}}
+    .wrap{{position:relative;width:100%;height:100%;background:#000}}
   </style>
 </head>
 <body>
-  <div class="wrap" id="wrap">
-    <div class="bar" id="bar">
-      <div class="title" id="titleEl">{html.escape(title_txt)}</div>
-      <select id="seasonSel" style="display:none" aria-label="Сезон"></select>
-      <select id="epSel" style="display:none" aria-label="Серия"></select>
-      <select id="trackSel" style="display:none" aria-label="Озвучка"></select>
-    </div>
-    {wm_html}
-    <video id="vid" controls controlsList="nodownload" oncontextmenu="return false;" playsinline preload="metadata"{f' poster="{html.escape(poster_url, quote=True)}"' if poster_url else ''}></video>
-  </div>
+  <div class="wrap" id="wrap"></div>
+  <script src="/assets/kino_player.js"></script>
   <script>
     (function(){{
       var data = {embed_data_json};
       var wrap = document.getElementById("wrap");
-      var vid = document.getElementById("vid");
-      var sSel = document.getElementById("seasonSel");
-      var eSel = document.getElementById("epSel");
-      var tSel = document.getElementById("trackSel");
+      if (!wrap || !window.KinoPlayer) return;
       var curS = data.initial.s, curE = data.initial.e, curT = data.initial.t;
-      var idleTimer = null;
 
-      function wake(){{
-        wrap.classList.remove("idle");
-        clearTimeout(idleTimer);
-        if (!vid.paused) idleTimer = setTimeout(function(){{ wrap.classList.add("idle"); }}, 3000);
-      }}
-      ["mousemove","touchstart","click","keydown"].forEach(function(ev){{ wrap.addEventListener(ev, wake, {{passive:true}}); }});
-      vid.addEventListener("play", wake);
-      vid.addEventListener("pause", function(){{ clearTimeout(idleTimer); wrap.classList.remove("idle"); }});
+      var sSel = document.createElement("select");
+      sSel.style.display = "none";
+      sSel.setAttribute("aria-label", "Сезон");
+      var eSel = document.createElement("select");
+      eSel.style.display = "none";
+      eSel.setAttribute("aria-label", "Серия");
+      var tSel = document.createElement("select");
+      tSel.style.display = "none";
+      tSel.setAttribute("aria-label", "Озвучка");
 
-      var _hlsInst = null;
-      var _hlsLoading = false;
-      function _isHlsUrl(u){{ return /\.m3u8(?:[?#]|$)/i.test(String(u || "")); }}
-      function _destroyHls(){{ if (_hlsInst){{ try{{ _hlsInst.destroy(); }}catch(e){{}} _hlsInst = null; }} }}
-      function _ensureHlsLib(cb){{
-        if (window.Hls) return cb(window.Hls);
-        if (_hlsLoading) return setTimeout(function(){{ _ensureHlsLib(cb); }}, 120);
-        _hlsLoading = true;
-        var s = document.createElement("script");
-        s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
-        s.async = true;
-        s.onload = function(){{ _hlsLoading = false; cb(window.Hls || null); }};
-        s.onerror = function(){{ _hlsLoading = false; cb(null); }};
-        document.head.appendChild(s);
-      }}
-      function setSrc(url, keepTime){{
-        var resume = keepTime ? vid.currentTime : 0;
-        var wasPlaying = !vid.paused;
-        _destroyHls();
-        var afterAttach = function(){{
-          if (resume > 1) {{
-            var onReady = function(){{ try{{ vid.currentTime = resume; }}catch(e){{}} }};
-            vid.addEventListener("loadedmetadata", onReady, {{once:true}});
-            vid.addEventListener("canplay", onReady, {{once:true}});
-          }}
-          if (wasPlaying || keepTime) {{ vid.play().catch(function(){{}}); }}
-        }};
-        if (_isHlsUrl(url) && !vid.canPlayType("application/vnd.apple.mpegurl")) {{
-          _ensureHlsLib(function(HlsLib){{
-            if (HlsLib && HlsLib.isSupported()) {{
-              _hlsInst = new HlsLib({{ enableWorker: true }});
-              _hlsInst.loadSource(url);
-              _hlsInst.attachMedia(vid);
-              _hlsInst.on(HlsLib.Events.MANIFEST_PARSED, afterAttach);
-            }} else {{
-              vid.src = url;
-              vid.load();
-              afterAttach();
-            }}
-          }});
-          return;
-        }}
-        vid.src = url;
-        vid.load();
-        afterAttach();
-      }}
+      var kp = window.KinoPlayer.mount(wrap, {{
+        src: data.initial.url,
+        title: data.title || "",
+        poster: {json.dumps(poster_url)},
+        accent: "#ee5087",
+        noDownload: true,
+        watermark: {json.dumps(wm_text)},
+        topExtras: [sSel, eSel, tSel]
+      }});
 
       function renderSelectors(){{
         var seasons = data.seasons || [];
@@ -19423,21 +19356,20 @@ async def handle_embed_player(request):
       sSel.addEventListener("change", function(){{
         curS = parseInt(sSel.value, 10) || 0; curE = 0; curT = 0;
         var tr = data.seasons[curS].episodes[0].tracks[0];
-        renderSelectors(); if (tr) setSrc(tr.url, false);
+        renderSelectors(); if (tr) kp.setSource(tr.url, false, true);
       }});
       eSel.addEventListener("change", function(){{
         curE = parseInt(eSel.value, 10) || 0; curT = 0;
         var tr = data.seasons[curS].episodes[curE].tracks[0];
-        renderSelectors(); if (tr) setSrc(tr.url, false);
+        renderSelectors(); if (tr) kp.setSource(tr.url, false, true);
       }});
       tSel.addEventListener("change", function(){{
         curT = parseInt(tSel.value, 10) || 0;
         var tr = data.seasons[curS].episodes[curE].tracks[curT];
-        if (tr) setSrc(tr.url, true);
+        if (tr) kp.setSource(tr.url, true, true);
       }});
 
       renderSelectors();
-      setSrc(data.initial.url, false);
     }})();
   </script>
 </body>
@@ -19548,11 +19480,11 @@ def _resolve_media_voter(
 
 async def handle_media_feedback(request):
     media_key = str(request.query.get("id") or request.query.get("media_key") or "").strip()
-    limit_raw = request.query.get("limit") or "50"
+    limit_raw = request.query.get("limit") or "100"
     try:
-        limit = max(1, min(100, int(limit_raw)))
+        limit = max(1, min(150, int(limit_raw)))
     except Exception:
-        limit = 50
+        limit = 100
     user, _, _ = await _get_authenticated_user(request)
     voter_hash, user_id, _ = _resolve_media_voter(request, user, allow_create=False)
     status, payload = await auth_manager.get_media_feedback(
@@ -19624,6 +19556,7 @@ async def handle_media_comment_create(request):
 
     media_key = data.get("media_key") or data.get("id")
     body_text = data.get("body") or ""
+    parent_id = data.get("parent_id")
 
     voter_hash, _, _ = _resolve_media_voter(request, user, allow_create=False)
     client_ip = _get_request_client_ip(request)
@@ -19633,9 +19566,40 @@ async def handle_media_comment_create(request):
         body_text,
         voter_hash=voter_hash,
         user=user,
+        parent_id_raw=parent_id,
         client_ip=client_ip,
     )
     return _no_store_json(payload, status=status)
+
+
+async def handle_media_comment_rate(request):
+    user, _, used_cookie = await _get_authenticated_user(request)
+    if not _passes_media_csrf(request, used_cookie=True if not user else used_cookie):
+        return _no_store_json({"error": "Запрос отклонён проверкой источника"}, status=403)
+    comment_id = str(request.match_info.get("id") or "").strip()
+    data = await _read_json_dict(request)
+    if data is None:
+        return _no_store_json({"error": "Некорректный JSON"}, status=400)
+    vote_val = data.get("vote")
+    if isinstance(vote_val, bool) or not isinstance(vote_val, int) or vote_val not in (-1, 0, 1):
+        return _no_store_json({"error": "Оценка должна быть 1, -1 или 0"}, status=400)
+
+    voter_hash, user_id, new_tok = _resolve_media_voter(request, user, allow_create=(vote_val != 0))
+    if not voter_hash and vote_val == 0:
+        return _no_store_json({"ok": True, "comment_id": comment_id, "likes": 0, "dislikes": 0, "user_vote": 0})
+
+    client_ip = _get_request_client_ip(request)
+    status, payload = await auth_manager.set_comment_rating(
+        comment_id,
+        vote_val,
+        voter_hash=voter_hash,
+        user_id=user_id,
+        client_ip=client_ip,
+    )
+    resp = _no_store_json(payload, status=status)
+    if status == 200 and new_tok:
+        _set_visitor_cookie(resp, request, new_tok)
+    return resp
 
 
 async def handle_media_comment_delete(request):
@@ -19695,6 +19659,10 @@ def create_app():
     app.router.add_get("/assets/qr_frame.png", handle_qr_frame_asset)
     app.router.add_get("/assets/poster_wall.jpg", handle_poster_wall_asset)
     app.router.add_get("/assets/kino_logo_light.png", handle_kino_logo_light_asset)
+    app.router.add_get("/assets/kino_play_white.png", handle_kino_play_white_asset)
+    app.router.add_get("/assets/kino_play_black.png", handle_kino_play_black_asset)
+    app.router.add_get("/assets/kino_player.css", handle_kino_player_css_asset)
+    app.router.add_get("/assets/kino_player.js", handle_kino_player_js_asset)
     for _pwa_route in _PWA_PUBLIC_FILES:
         app.router.add_get(_pwa_route, handle_pwa_public_asset)
     app.router.add_get("/api/catalog", handle_api_catalog)
@@ -19741,6 +19709,7 @@ def create_app():
     app.router.add_get("/api/media/feedback", handle_media_feedback)
     app.router.add_post("/api/media/rate", handle_media_rate)
     app.router.add_post("/api/media/comments", handle_media_comment_create)
+    app.router.add_post("/api/media/comments/{id}/rate", handle_media_comment_rate)
     app.router.add_delete("/api/media/comments/{id}", handle_media_comment_delete)
     app.router.add_get("/api/auth/me", handle_auth_me)
     app.router.add_post("/api/auth/email/send", handle_auth_email_send)
