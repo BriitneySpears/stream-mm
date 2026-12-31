@@ -25,6 +25,8 @@ PIN_RE = re.compile(r"^\d{4}$")
 QR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{12,64}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F\-]{32,36}$")
+MEDIA_KEY_RE = re.compile(r"^[A-Za-z0-9_:\-]{1,64}$")
+VISITOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{24,64}$")
 
 SESSION_COOKIE_NAME = "kino_session"
 SESSION_TTL_DAYS = 30
@@ -73,6 +75,28 @@ def _sanitize_display_name(raw: Any) -> str:
     val = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or "")).strip()
     val = re.sub(r"\s+", " ", val)
     return val[:40]
+
+
+def _sanitize_media_key(raw: Any) -> str:
+    val = str(raw or "").strip()
+    if MEDIA_KEY_RE.match(val):
+        return val
+    return ""
+
+
+def _sanitize_comment_author(raw: Any) -> str:
+    val = _sanitize_display_name(raw)
+    return val or "Гость"
+
+
+def _sanitize_comment_body(raw: Any) -> str:
+    val = str(raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    val = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+", "", val)
+    val = re.sub(r"\n{3,}", "\n\n", val)
+    val = val.strip()
+    if len(val) > 1000:
+        val = val[:1000].rstrip()
+    return val
 
 
 def _sanitize_avatar_url(raw: Any) -> str | None:
@@ -1575,3 +1599,303 @@ class SupabaseAuthManager:
             return 500, {"error": "Не удалось отвязать способ входа"}
         profiles = await self.list_child_profiles(str(user["id"]))
         return 200, {"ok": True, "user": self.serialize_user(patched[0], profiles=profiles)}
+
+    # ------------------------------------------------------------------
+    # Media Ratings (Like / Dislike) & Comments
+    # ------------------------------------------------------------------
+    def hash_voter_key(self, raw_key: str) -> str:
+        return self._hash_value("voter", raw_key)
+
+    @staticmethod
+    def _serialize_comment_row(
+        row: dict[str, Any],
+        *,
+        viewer_user_id: str | None = None,
+        viewer_voter_hash: str = "",
+    ) -> dict[str, Any]:
+        row_uid = str(row.get("user_id") or "").strip() or None
+        row_vh = str(row.get("voter_hash") or "")
+        is_verified = bool(row_uid)
+        if row_uid:
+            is_own = bool(viewer_user_id and row_uid == viewer_user_id)
+        else:
+            is_own = bool(viewer_voter_hash and row_vh and hmac.compare_digest(row_vh, viewer_voter_hash))
+        return {
+            "id": str(row.get("id") or ""),
+            "author_name": _sanitize_comment_author(row.get("author_name")),
+            "body": _sanitize_comment_body(row.get("body")),
+            "created_at": row.get("created_at"),
+            "is_verified": is_verified,
+            "is_own": is_own,
+        }
+
+    async def _fetch_media_rating_stats(
+        self,
+        media_key: str,
+        voter_hash: str = "",
+    ) -> tuple[bool, dict[str, int], int, Any]:
+        st, data = await self._sb_request(
+            "POST",
+            "rpc/get_media_rating_stats",
+            json_body={
+                "p_media_key": media_key,
+                "p_voter_hash": voter_hash or None,
+            },
+        )
+        if st != 200:
+            return False, {"likes": 0, "dislikes": 0, "user_vote": 0}, st, data
+        row = data[0] if (isinstance(data, list) and data and isinstance(data[0], dict)) else (data if isinstance(data, dict) else {})
+        likes = max(0, int(row.get("likes") or 0))
+        dislikes = max(0, int(row.get("dislikes") or 0))
+        uv = int(row.get("user_vote") or 0)
+        if uv not in (-1, 0, 1):
+            uv = 0
+        return True, {"likes": likes, "dislikes": dislikes, "user_vote": uv}, st, data
+
+    async def get_media_feedback(
+        self,
+        media_key_raw: Any,
+        *,
+        voter_hash: str = "",
+        user_id: str | None = None,
+        limit: int = 50,
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.is_configured:
+            return 503, {"error": "База данных ещё не настроена"}
+        media_key = _sanitize_media_key(media_key_raw)
+        if not media_key:
+            return 400, {"error": "Некорректный идентификатор видео"}
+        safe_limit = max(1, min(100, int(limit or 50)))
+
+        ok_stats, stats, st_stats, err_stats = await self._fetch_media_rating_stats(media_key, voter_hash)
+        if not ok_stats:
+            logger.error(f"Failed loading media rating stats ({st_stats}): {err_stats}")
+            return 503 if st_stats in (404, 502, 503, 504) else 500, {
+                "error": self._describe_sb_error(st_stats, err_stats, "Не удалось загрузить оценки")
+            }
+
+        st_c, rows = await self._sb_request(
+            "GET",
+            "media_comments",
+            params={
+                "media_key": f"eq.{media_key}",
+                "is_hidden": "eq.false",
+                "select": "id,author_name,body,user_id,voter_hash,created_at",
+                "order": "created_at.desc",
+                "limit": str(safe_limit),
+            },
+        )
+        if st_c != 200:
+            logger.error(f"Failed loading media comments ({st_c}): {rows}")
+            return 503 if st_c in (404, 502, 503, 504) else 500, {
+                "error": self._describe_sb_error(st_c, rows, "Не удалось загрузить комментарии")
+            }
+
+        comments = [
+            self._serialize_comment_row(r, viewer_user_id=user_id, viewer_voter_hash=voter_hash)
+            for r in (rows if isinstance(rows, list) else [])
+            if isinstance(r, dict)
+        ]
+        return 200, {
+            "ok": True,
+            "media_key": media_key,
+            "likes": stats["likes"],
+            "dislikes": stats["dislikes"],
+            "user_vote": stats["user_vote"],
+            "comments": comments,
+        }
+
+    async def set_media_rating(
+        self,
+        media_key_raw: Any,
+        vote_raw: Any,
+        *,
+        voter_hash: str,
+        user_id: str | None = None,
+        client_ip: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.is_configured:
+            return 503, {"error": "База данных ещё не настроена"}
+        media_key = _sanitize_media_key(media_key_raw)
+        if not media_key:
+            return 400, {"error": "Некорректный идентификатор видео"}
+        if isinstance(vote_raw, bool) or not isinstance(vote_raw, int) or vote_raw not in (-1, 0, 1):
+            return 400, {"error": "Оценка должна быть 1, -1 или 0"}
+        if not voter_hash or len(voter_hash) < 16:
+            return 400, {"error": "Не удалось определить зрителя"}
+
+        ok_v, retry_v = self.limiter.allow(f"rate_v:{voter_hash[:24]}", 30, 60)
+        if not ok_v:
+            return 429, {"error": f"Слишком частые оценки. Подождите {retry_v} сек."}
+        if client_ip:
+            ok_ip, retry_ip = self.limiter.allow(f"rate_ip:{client_ip}", 60, 60)
+            if not ok_ip:
+                return 429, {"error": f"Слишком много запросов. Подождите {retry_ip} сек."}
+
+        if vote_raw == 0:
+            st, data = await self._sb_request(
+                "DELETE",
+                "media_ratings",
+                params={
+                    "media_key": f"eq.{media_key}",
+                    "voter_hash": f"eq.{voter_hash}",
+                },
+            )
+            if st not in (200, 204):
+                logger.error(f"Failed deleting media rating ({st}): {data}")
+                return 503 if st in (404, 502, 503, 504) else 500, {
+                    "error": self._describe_sb_error(st, data, "Не удалось обновить оценку")
+                }
+        else:
+            st, data = await self._sb_request(
+                "POST",
+                "media_ratings",
+                params={"on_conflict": "media_key,voter_hash"},
+                json_body={
+                    "media_key": media_key,
+                    "user_id": user_id if (user_id and UUID_RE.match(user_id)) else None,
+                    "voter_hash": voter_hash,
+                    "vote": vote_raw,
+                },
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
+            if st not in (200, 201, 204):
+                logger.error(f"Failed saving media rating ({st}): {data}")
+                return 503 if st in (404, 502, 503, 504) else 500, {
+                    "error": self._describe_sb_error(st, data, "Не удалось сохранить оценку")
+                }
+
+        ok_stats, stats, st_stats, err_stats = await self._fetch_media_rating_stats(media_key, voter_hash)
+        if not ok_stats:
+            return 200, {"ok": True, "likes": 0, "dislikes": 0, "user_vote": vote_raw}
+        return 200, {
+            "ok": True,
+            "media_key": media_key,
+            "likes": stats["likes"],
+            "dislikes": stats["dislikes"],
+            "user_vote": stats["user_vote"],
+        }
+
+    async def add_media_comment(
+        self,
+        media_key_raw: Any,
+        author_raw: Any,
+        body_raw: Any,
+        *,
+        voter_hash: str,
+        user: dict[str, Any] | None = None,
+        client_ip: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.is_configured:
+            return 503, {"error": "База данных ещё не настроена"}
+        media_key = _sanitize_media_key(media_key_raw)
+        if not media_key:
+            return 400, {"error": "Некорректный идентификатор видео"}
+        if not voter_hash or len(voter_hash) < 16:
+            return 400, {"error": "Не удалось определить автора"}
+
+        body = _sanitize_comment_body(body_raw)
+        if len(body) < 2:
+            return 400, {"error": "Комментарий слишком короткий (минимум 2 символа)"}
+
+        ok_cd, retry_cd = self.limiter.allow(f"cmt_cd:{voter_hash[:24]}", 1, 5)
+        if not ok_cd:
+            return 429, {"error": f"Подождите {retry_cd} сек. перед следующим комментарием"}
+        ok_v, retry_v = self.limiter.allow(f"cmt_v:{voter_hash[:24]}", 5, 60)
+        if not ok_v:
+            return 429, {"error": f"Слишком много комментариев. Подождите {retry_v} сек."}
+        if client_ip:
+            ok_ip, retry_ip = self.limiter.allow(f"cmt_ip:{client_ip}", 12, 60)
+            if not ok_ip:
+                return 429, {"error": f"Слишком много комментариев с вашего адреса. Подождите {retry_ip} сек."}
+
+        user_id: str | None = None
+        if user and isinstance(user, dict):
+            uid = str(user.get("id") or "").strip()
+            if UUID_RE.match(uid):
+                user_id = uid
+            ser = self.serialize_user(user)
+            author_name = _sanitize_comment_author((ser or {}).get("display_name") or "")
+        else:
+            author_name = _sanitize_comment_author(author_raw)
+
+        st, created = await self._sb_request(
+            "POST",
+            "media_comments",
+            json_body={
+                "media_key": media_key,
+                "user_id": user_id,
+                "author_name": author_name,
+                "body": body,
+                "voter_hash": voter_hash,
+            },
+            prefer="return=representation",
+        )
+        if st not in (200, 201) or not isinstance(created, list) or not created:
+            logger.error(f"Failed creating media comment ({st}): {created}")
+            return 503 if st in (404, 502, 503, 504) else 500, {
+                "error": self._describe_sb_error(st, created, "Не удалось сохранить комментарий")
+            }
+
+        comment = self._serialize_comment_row(
+            created[0],
+            viewer_user_id=user_id,
+            viewer_voter_hash=voter_hash,
+        )
+        return 201, {"ok": True, "comment": comment}
+
+    async def delete_media_comment(
+        self,
+        comment_id_raw: Any,
+        *,
+        voter_hash: str,
+        user_id: str | None = None,
+        client_ip: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.is_configured:
+            return 503, {"error": "База данных ещё не настроена"}
+        comment_id = str(comment_id_raw or "").strip()
+        if not UUID_RE.match(comment_id):
+            return 400, {"error": "Некорректный ID комментария"}
+        if client_ip:
+            ok_ip, _ = self.limiter.allow(f"cmt_del_ip:{client_ip}", 25, 60)
+            if not ok_ip:
+                return 429, {"error": "Слишком много запросов. Попробуйте позже."}
+
+        st_g, rows = await self._sb_request(
+            "GET",
+            "media_comments",
+            params={
+                "id": f"eq.{comment_id}",
+                "select": "id,user_id,voter_hash",
+                "limit": "1",
+            },
+        )
+        if st_g != 200:
+            return 503 if st_g in (404, 502, 503, 504) else 500, {
+                "error": self._describe_sb_error(st_g, rows, "Не удалось найти комментарий")
+            }
+        if not isinstance(rows, list) or not rows:
+            return 404, {"error": "Комментарий не найден"}
+
+        row = rows[0]
+        row_uid = str(row.get("user_id") or "").strip() or None
+        row_vh = str(row.get("voter_hash") or "")
+        if row_uid:
+            is_owner = bool(user_id and row_uid == user_id)
+        else:
+            is_owner = bool(voter_hash and row_vh and hmac.compare_digest(row_vh, voter_hash))
+        if not is_owner:
+            return 403, {"error": "Можно удалять только свои комментарии"}
+
+        st_d, data_d = await self._sb_request(
+            "DELETE",
+            "media_comments",
+            params={"id": f"eq.{comment_id}"},
+        )
+        if st_d not in (200, 204):
+            return 503 if st_d in (404, 502, 503, 504) else 500, {
+                "error": self._describe_sb_error(st_d, data_d, "Не удалось удалить комментарий")
+            }
+        return 200, {"ok": True, "id": comment_id}
+

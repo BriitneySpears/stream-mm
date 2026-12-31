@@ -411,3 +411,96 @@ on conflict (user_id, usage_date) do update set
   requests_count = greatest(public.api_user_usage_daily.requests_count, excluded.requests_count),
   player_requests_count = greatest(public.api_user_usage_daily.player_requests_count, excluded.player_requests_count),
   updated_at = now();
+
+-- ============================================================================
+-- 9. Оценки видео (лайк/дизлайк) и комментарии
+--    Все запросы идут через серверный бэкенд (service_role),
+--    прямой доступ из браузера через anon/authenticated полностью закрыт.
+-- ============================================================================
+
+-- 9.1 Таблица оценок (лайк = 1, дизлайк = -1; одна запись на зрителя и фильм)
+create table if not exists public.media_ratings (
+  id uuid primary key default gen_random_uuid(),
+  media_key text not null check (char_length(media_key) between 1 and 64),
+  user_id uuid null references public.users(id) on delete cascade,
+  voter_hash text not null check (char_length(voter_hash) between 16 and 128),
+  vote smallint not null check (vote in (-1, 1)),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (media_key, voter_hash)
+);
+
+create index if not exists idx_media_ratings_key
+  on public.media_ratings (media_key);
+
+create index if not exists idx_media_ratings_user
+  on public.media_ratings (user_id)
+  where user_id is not null;
+
+drop trigger if exists trg_media_ratings_updated_at on public.media_ratings;
+create trigger trg_media_ratings_updated_at
+  before update on public.media_ratings
+  for each row execute function public.set_updated_at();
+
+-- 9.2 Таблица комментариев
+create table if not exists public.media_comments (
+  id uuid primary key default gen_random_uuid(),
+  media_key text not null check (char_length(media_key) between 1 and 64),
+  user_id uuid null references public.users(id) on delete set null,
+  author_name text not null check (char_length(author_name) between 1 and 40),
+  body text not null check (char_length(body) between 2 and 1000),
+  voter_hash text not null check (char_length(voter_hash) between 16 and 128),
+  is_hidden boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_media_comments_key_created
+  on public.media_comments (media_key, created_at desc)
+  where is_hidden = false;
+
+create index if not exists idx_media_comments_user
+  on public.media_comments (user_id)
+  where user_id is not null;
+
+drop trigger if exists trg_media_comments_updated_at on public.media_comments;
+create trigger trg_media_comments_updated_at
+  before update on public.media_comments
+  for each row execute function public.set_updated_at();
+
+-- 9.3 Быстрая агрегация лайков/дизлайков без передачи списка чужих хешей
+create or replace function public.get_media_rating_stats(
+  p_media_key text,
+  p_voter_hash text default null
+)
+returns table (
+  likes bigint,
+  dislikes bigint,
+  user_vote smallint
+)
+language sql
+security definer
+set search_path = public
+as $$
+  select
+    count(*) filter (where vote = 1)::bigint as likes,
+    count(*) filter (where vote = -1)::bigint as dislikes,
+    coalesce(
+      max(vote) filter (where p_voter_hash is not null and p_voter_hash <> '' and voter_hash = p_voter_hash),
+      0
+    )::smallint as user_vote
+  from public.media_ratings
+  where media_key = p_media_key;
+$$;
+
+-- 9.4 Строгий RLS и права только для service_role
+alter table public.media_ratings enable row level security;
+alter table public.media_comments enable row level security;
+
+revoke all on table public.media_ratings from anon, authenticated;
+revoke all on table public.media_comments from anon, authenticated;
+revoke all on function public.get_media_rating_stats(text, text) from public, anon, authenticated;
+
+grant all on table public.media_ratings, public.media_comments to service_role;
+grant execute on function public.get_media_rating_stats(text, text) to service_role;
+

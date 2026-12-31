@@ -138,99 +138,147 @@ _BRAND_LOGO_URL = "https://i.postimg.cc/6pq1Zc7t/image-997d2509-Photoroom.png"
 
 _CSS = """
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:#0a0a0d;color:#ececf0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color-scheme:dark}
-a{color:#78adff;text-decoration:underline;text-underline-offset:2px}
-a:visited{color:#b694ff}
+html,body{margin:0;padding:0;background:#000;color:#f2f2f2;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color-scheme:dark}
+a{color:#7eb6ff;text-decoration:underline;text-underline-offset:2px}
+a:visited{color:#b69aff}
 a:hover{color:#ee5087}
-.wrap{max-width:1040px;margin:0 auto;background:#111115;border-left:1px solid #24242c;border-right:1px solid #24242c;min-height:100vh}
-.hdr{padding:12px 16px;border-bottom:1px solid #2a2a33;background:#16161b}
+.page-frame{position:relative;min-height:100vh;background:#000}
+.wrap{max-width:1040px;margin:0 auto;background:#000;border-left:1px solid #1c1c1c;border-right:1px solid #1c1c1c;min-height:100vh;position:relative;z-index:2}
+.hdr{padding:12px 16px;border-bottom:1px solid #1c1c1c;background:#000}
 .hdr-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .logo{display:inline-flex;align-items:center;text-decoration:none;flex:none;height:44px;overflow:visible}
 .logo img{height:58px;width:auto;max-width:230px;margin:-7px 0;transform:scale(1.24);transform-origin:left center;object-fit:contain;object-position:left center;display:block}
 .logo-fallback{font:700 21px/1 Georgia,"Times New Roman",serif;color:#fff;letter-spacing:-0.02em}
 .logo-fallback span{color:#ee5087}
 .nav{display:flex;align-items:center;gap:13px;flex-wrap:wrap;font-size:13px}
-.nav a{color:#c9c9d4;text-decoration:none}
-.nav a:visited{color:#c9c9d4}
+.nav a{color:#d4d4d4;text-decoration:none}
+.nav a:visited{color:#d4d4d4}
 .nav a:hover{color:#fff;text-decoration:underline}
 .nav a.active{font-weight:700;color:#ee5087}
-.old-link{color:#8a8a98!important;font-size:12px;margin-left:auto;text-decoration:underline!important}
+.old-link{color:#8a8a8a!important;font-size:12px;margin-left:auto;text-decoration:underline!important}
 .search{display:flex;gap:6px;margin-top:10px}
-.search input{flex:1;min-width:0;padding:7px 10px;font:14px/1.3 inherit;border:1px solid #343440;background:#0c0c10;color:#f2f2f5}
-.search input::placeholder{color:#787886}
+.search input{flex:1;min-width:0;padding:7px 10px;font:14px/1.3 inherit;border:1px solid #262626;background:#050505;color:#f5f5f5}
+.search input::placeholder{color:#6e6e6e}
 .search input:focus{outline:none;border-color:#ee5087}
 .search button{padding:7px 16px;font:600 13px/1.3 inherit;background:#ee5087;color:#fff;border:1px solid #ee5087;cursor:pointer}
 .search button:hover{background:#d93f76;border-color:#d93f76}
-.main{padding:14px 16px 26px}
+.main{padding:14px 16px 26px;background:#000}
 h1{margin:0 0 8px;font-size:20px;line-height:1.25;color:#fff}
 .detail-h1-logo{margin:0 0 8px;line-height:1}
 .detail-logo{display:block;max-height:96px;max-width:min(380px,100%);width:auto;height:auto;object-fit:contain;object-position:left center}
-h2{margin:20px 0 10px;font-size:15px;line-height:1.3;padding-bottom:5px;border-bottom:1px solid #282832;color:#fff}
-.sub{margin:0 0 12px;color:#9b9ba8;font-size:13px}
-.crumbs{font-size:12px;color:#8e8e9b;margin:0 0 12px}
-.crumbs a{color:#b0b0bc}
-.facets{margin:10px 0 14px;padding:9px 11px;background:#16161c;border:1px solid #262630;font-size:12px;line-height:1.8}
-.facets b{color:#ececf2;margin-right:6px}
+h2{margin:20px 0 10px;font-size:15px;line-height:1.3;padding-bottom:5px;border-bottom:1px solid #1e1e1e;color:#fff}
+.sub{margin:0 0 12px;color:#999;font-size:13px}
+.crumbs{font-size:12px;color:#8a8a8a;margin:0 0 12px}
+.crumbs a{color:#b8b8b8}
+.facets{margin:10px 0 14px;padding:9px 11px;background:#060606;border:1px solid #1e1e1e;font-size:12px;line-height:1.8}
+.facets b{color:#f0f0f0;margin-right:6px}
 .facets a{margin-right:9px;white-space:nowrap;color:#8bb9ff}
 .facets a:visited{color:#a896e8}
 .facets a.active{font-weight:700;color:#ee5087;text-decoration:none}
 .grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:15px 12px;margin-top:10px}
 .card{display:flex;flex-direction:column;font-size:13px}
-.card-poster{display:block;aspect-ratio:2/3;background:#1a1a22;border:1px solid #2b2b36;overflow:hidden;text-decoration:none;position:relative}
+.card-poster{display:block;aspect-ratio:2/3;background:#090909;border:1px solid #1f1f1f;overflow:hidden;text-decoration:none;position:relative}
 .card-poster:hover{border-color:#ee5087}
 .card-poster img{width:100%;height:100%;object-fit:cover;display:block}
-.card-poster .no-img{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;color:#9b9ba8;font-size:12px;overflow-wrap:anywhere;word-break:break-word;overflow:hidden}
-.card-title{margin:6px 0 2px;font-weight:600;line-height:1.25;color:#ececf2;text-decoration:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.card-title:visited{color:#cfcfdb}
+.card-poster .no-img{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;color:#888;font-size:12px;overflow-wrap:anywhere;word-break:break-word;overflow:hidden}
+.card-title{margin:6px 0 2px;font-weight:600;line-height:1.25;color:#f0f0f0;text-decoration:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card-title:visited{color:#cfcfcf}
 .card-title:hover{color:#ee5087;text-decoration:underline}
-.card-meta{font-size:11.5px;color:#8e8e9b;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:20px 0 6px;padding-top:12px;border-top:1px solid #262630;font-size:13px}
-.pager a,.pager span{display:inline-block;padding:4px 9px;border:1px solid #30303b;text-decoration:none;background:#16161c;color:#d6d6e0}
+.card-meta{font-size:11.5px;color:#888;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:20px 0 6px;padding-top:12px;border-top:1px solid #1c1c1c;font-size:13px}
+.pager a,.pager span{display:inline-block;padding:4px 9px;border:1px solid #242424;text-decoration:none;background:#060606;color:#d8d8d8}
 .pager a:hover{border-color:#ee5087;color:#fff}
 .pager span.cur{background:#ee5087;color:#fff;border-color:#ee5087;font-weight:700}
 .detail-head{display:flex;gap:18px;align-items:flex-start;margin:10px 0 14px}
-.detail-poster{flex:0 0 190px;aspect-ratio:2/3;background:#1a1a22;border:1px solid #2d2d38;overflow:hidden}
+.detail-poster{flex:0 0 190px;aspect-ratio:2/3;background:#090909;border:1px solid #222;overflow:hidden}
 .detail-poster img{width:100%;height:100%;object-fit:cover;display:block}
 .detail-info{flex:1;min-width:0}
-.orig{color:#9696a4;font-size:13px;margin:-2px 0 9px}
+.orig{color:#8f8f8f;font-size:13px;margin:-2px 0 9px}
 table.meta{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 10px}
-table.meta th{text-align:left;width:115px;padding:4px 8px 4px 0;color:#8e8e9c;font-weight:600;vertical-align:top;border-bottom:1px dotted #2c2c37}
-table.meta td{padding:4px 0;border-bottom:1px dotted #2c2c37;color:#e8e8ee}
-.desc{margin:10px 0 0;font-size:14px;line-height:1.55;color:#d5d5df}
-.player-box{margin:14px 0 10px;background:#000;border:1px solid #2d2d38;aspect-ratio:16/9;position:relative;overflow:hidden}
+table.meta th{text-align:left;width:115px;padding:4px 8px 4px 0;color:#8a8a8a;font-weight:600;vertical-align:top;border-bottom:1px dotted #222}
+table.meta td{padding:4px 0;border-bottom:1px dotted #222;color:#ededed}
+.desc{margin:10px 0 0;font-size:14px;line-height:1.55;color:#d4d4d4}
+.player-box{margin:14px 0 10px;background:#000;border:1px solid #222;aspect-ratio:16/9;position:relative;overflow:hidden}
 .player-box video,.player-box iframe,.player-box ins{width:100%;height:100%;display:block;border:0}
-.player-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9b9ba8;font-size:13px;padding:12px;text-align:center}
+.player-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#999;font-size:13px;padding:12px;text-align:center}
 .ad-layer{position:absolute;inset:0;background:#000;z-index:10;display:flex;flex-direction:column;justify-content:space-between;pointer-events:auto}
 .ad-layer video{width:100%;height:100%;object-fit:contain;background:#000}
 .ad-top{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:2;pointer-events:none}
-.ad-badge{background:rgba(15,15,20,.78);border:1px solid rgba(255,255,255,.18);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.02em}
-.ad-mute{pointer-events:auto;background:rgba(15,15,20,.78);border:1px solid rgba(255,255,255,.22);color:#fff;font-size:12px;padding:4px 10px;border-radius:999px;cursor:pointer}
-.ad-bottom{position:absolute;left:0;right:0;bottom:0;padding:24px 12px 12px;background:linear-gradient(to top,rgba(0,0,0,.88),rgba(0,0,0,.35) 65%,transparent);display:flex;align-items:flex-end;justify-content:space-between;gap:10px;z-index:2;pointer-events:none}
+.ad-badge{background:rgba(0,0,0,.82);border:1px solid rgba(255,255,255,.2);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.02em}
+.ad-mute{pointer-events:auto;background:rgba(0,0,0,.82);border:1px solid rgba(255,255,255,.24);color:#fff;font-size:12px;padding:4px 10px;border-radius:999px;cursor:pointer}
+.ad-bottom{position:absolute;left:0;right:0;bottom:0;padding:24px 12px 12px;background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.4) 65%,transparent);display:flex;align-items:flex-end;justify-content:space-between;gap:10px;z-index:2;pointer-events:none}
 .ad-info{min-width:0;max-width:68%;display:flex;flex-direction:column;gap:3px;pointer-events:auto}
 .ad-title{color:#fff;font-weight:700;font-size:14px;line-height:1.25;text-shadow:0 1px 4px rgba(0,0,0,.8)}
-.ad-desc{color:#d7d7e0;font-size:12px;line-height:1.3;text-shadow:0 1px 3px rgba(0,0,0,.8)}
+.ad-desc{color:#d7d7d7;font-size:12px;line-height:1.3;text-shadow:0 1px 3px rgba(0,0,0,.8)}
 .ad-cta{display:inline-flex;align-items:center;gap:4px;margin-top:4px;align-self:flex-start;background:#ee5087;color:#fff!important;text-decoration:none!important;font-weight:700;font-size:12px;padding:5px 12px;border-radius:4px}
 .ad-cta:hover{background:#d93f76}
-.ad-skip{pointer-events:auto;flex:none;background:rgba(18,18,24,.88);border:1px solid rgba(255,255,255,.28);color:#fff;font:600 12.5px/1.2 inherit;padding:7px 13px;border-radius:4px;cursor:pointer;white-space:nowrap}
+.ad-skip{pointer-events:auto;flex:none;background:rgba(0,0,0,.9);border:1px solid rgba(255,255,255,.28);color:#fff;font:600 12.5px/1.2 inherit;padding:7px 13px;border-radius:4px;cursor:pointer;white-space:nowrap}
 .ad-skip:disabled{opacity:.78;cursor:default}
 .ad-skip:not(:disabled):hover{background:#ee5087;border-color:#ee5087}
 .ad-prog{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.16);z-index:3}
 .ad-prog-fill{height:100%;width:0%;background:#ee5087;transition:width .18s linear}
+.ad-slot{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;background:#050505;border:1px dashed #252525;color:#6e6e6e;text-align:center;overflow:hidden;padding:8px 12px}
+.ad-slot-label{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#888}
+.ad-slot-size{font-size:11px;color:#575757;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ad-slot-top{min-height:90px;margin:0 0 14px}
+.ad-slot-mid{min-height:90px;margin:14px 0}
+.ad-slot-bottom{min-height:90px;margin:18px 0 4px}
+.ad-side{display:none;position:fixed;top:18px;width:160px;height:600px;z-index:1;padding:12px 10px}
+.ad-side-left{left:calc(50% - 520px - 176px)}
+.ad-side-right{right:calc(50% - 520px - 176px)}
+@media(min-width:1400px){.ad-side{display:flex}}
 .p-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px;font-size:13px}
-.p-btn{padding:5px 12px;font:600 12.5px/1.2 inherit;border:1px solid #363643;background:#1a1a22;color:#d9d9e3;cursor:pointer;text-decoration:none}
+.p-btn{padding:5px 12px;font:600 12.5px/1.2 inherit;border:1px solid #282828;background:#0a0a0a;color:#dcdcdc;cursor:pointer;text-decoration:none}
 .p-btn:hover{border-color:#ee5087;color:#fff}
 .p-btn.active{background:#ee5087;border-color:#ee5087;color:#fff}
-.vo-sel{padding:5px 8px;font:12.5px/1.2 inherit;border:1px solid #363643;background:#1a1a22;color:#ececf2;max-width:220px}
-.vo-sel option{background:#16161d;color:#fff}
-.eps-box{margin:10px 0 14px;padding:9px 11px;background:#16161c;border:1px solid #262630}
+.vo-sel{padding:5px 8px;font:12.5px/1.2 inherit;border:1px solid #282828;background:#0a0a0a;color:#f0f0f0;max-width:220px}
+.vo-sel option{background:#050505;color:#fff}
+.eps-box{margin:10px 0 14px;padding:9px 11px;background:#060606;border:1px solid #1e1e1e}
 .eps-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:6px}
 .eps-row:first-child{margin-top:0}
-.eps-label{font-size:12px;font-weight:700;color:#9e9eab;margin-right:4px}
-.ep-link{display:inline-block;padding:3px 9px;border:1px solid #333340;background:#1d1d26;color:#d8d8e4;text-decoration:none;font-size:12.5px;cursor:pointer}
+.eps-label{font-size:12px;font-weight:700;color:#999;margin-right:4px}
+.ep-link{display:inline-block;padding:3px 9px;border:1px solid #242424;background:#0c0c0c;color:#dcdcdc;text-decoration:none;font-size:12.5px;cursor:pointer}
 .ep-link:hover{border-color:#ee5087;color:#fff}
 .ep-link.active{background:#ee5087;color:#fff;border-color:#ee5087;font-weight:700}
-.ftr{padding:12px 16px;border-top:1px solid #24242c;background:#16161b;font-size:12px;color:#8a8a98;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
-.ftr a{color:#a8a8b6}
+.rate-wrap{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.rate-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;font:600 12.5px/1.2 inherit;border:1px solid #262626;background:#0a0a0a;color:#d8d8d8;cursor:pointer;white-space:nowrap}
+.rate-btn:hover{border-color:#ee5087;color:#fff}
+.rate-btn.active-like{background:#181016;border-color:#ee5087;color:#ff6ea1}
+.rate-btn.active-dislike{background:#181212;border-color:#666;color:#fff}
+.rate-btn:disabled{opacity:.6;cursor:wait}
+.rate-pct{font-size:12px;color:#888;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding-left:2px}
+.cmt-sec{margin:18px 0 8px}
+.cmt-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 10px;padding-bottom:5px;border-bottom:1px solid #1e1e1e}
+.cmt-head h2{margin:0;padding:0;border:0;font-size:15px;color:#fff}
+.cmt-count{font-size:12px;color:#7e7e7e;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.cmt-form{display:flex;flex-direction:column;gap:8px;padding:12px;background:#050505;border:1px solid #1e1e1e;margin:0 0 14px}
+.cmt-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cmt-name{flex:1;min-width:160px;max-width:260px;padding:7px 10px;font:13px/1.3 inherit;border:1px solid #262626;background:#000;color:#f2f2f2}
+.cmt-name:focus,.cmt-text:focus{outline:none;border-color:#ee5087}
+.cmt-name[readonly]{color:#bbb;border-style:dashed;background:#080808}
+.cmt-text{width:100%;min-height:76px;max-height:220px;resize:vertical;padding:8px 10px;font:13.5px/1.45 inherit;border:1px solid #262626;background:#000;color:#f2f2f2}
+.cmt-name::placeholder,.cmt-text::placeholder{color:#666}
+.cmt-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.cmt-meta-r{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cmt-chars{font-size:11.5px;color:#777;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.cmt-msg{font-size:12px;color:#999}
+.cmt-msg.err{color:#ff6e84}
+.cmt-msg.ok{color:#8ce6a3}
+.cmt-submit{padding:7px 16px;font:600 13px/1.2 inherit;background:#ee5087;color:#fff;border:1px solid #ee5087;cursor:pointer}
+.cmt-submit:hover{background:#d93f76;border-color:#d93f76}
+.cmt-submit:disabled{opacity:.55;cursor:wait}
+.cmt-list{display:flex;flex-direction:column;gap:8px}
+.cmt-item{padding:10px 12px;background:#050505;border:1px solid #1b1b1b}
+.cmt-item-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 5px}
+.cmt-author{font-weight:700;font-size:13px;color:#f2f2f2}
+.cmt-badge{font-size:10.5px;font-weight:700;color:#ee5087;border:1px solid #4a1d2d;padding:1px 5px;text-transform:uppercase;letter-spacing:.03em}
+.cmt-date{font-size:11.5px;color:#707070;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.cmt-del{margin-left:auto;background:transparent;border:0;color:#777;font:12px/1.2 inherit;cursor:pointer;padding:2px 4px;text-decoration:underline}
+.cmt-del:hover{color:#ff6e84}
+.cmt-body{margin:0;font-size:13.5px;line-height:1.5;color:#dcdcdc;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.cmt-empty{padding:14px 12px;border:1px dashed #1f1f1f;color:#777;font-size:13px;text-align:center}
+.ftr{padding:12px 16px;border-top:1px solid #1c1c1c;background:#000;font-size:12px;color:#7e7e7e;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.ftr a{color:#a8a8a8}
 @media(max-width:860px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:620px){
 .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
@@ -238,9 +286,23 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #2c2c37;color:#e8e8ee}
 .detail-poster{width:150px;flex:none}
 .logo img{height:50px;max-width:190px;margin:-5px 0;transform:scale(1.18)}
 .detail-logo{max-height:72px}
+.ad-slot-top,.ad-slot-mid,.ad-slot-bottom{min-height:72px}
+.rate-wrap{margin-left:0}
+.cmt-name{max-width:none;width:100%}
 .hdr{padding:10px 12px}.main{padding:12px}.ftr{padding:10px 12px}
 }
 """
+
+
+def _render_ad_slot(slot_id: str, label: str, size_hint: str, extra_cls: str = "") -> str:
+    """Render a clean placeholder container ready for real banner/script ad embeds."""
+    cls = f"ad-slot {extra_cls}".strip()
+    return (
+        f'<aside class="{_esc(cls)}" data-ad-slot="{_esc(slot_id)}" aria-label="{_esc(label)}">'
+        f'<span class="ad-slot-label">{_esc(label)}</span>'
+        f'<span class="ad-slot-size">{_esc(size_hint)}</span>'
+        f'</aside>'
+    )
 
 
 def _render_shell(
@@ -275,7 +337,7 @@ def _render_shell(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="theme-color" content="#0a0a0d" />
+<meta name="theme-color" content="#000000" />
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
 <link rel="shortcut icon" href="/favicon.ico" />
@@ -293,6 +355,9 @@ def _render_shell(
 <style>{_CSS}</style>
 </head>
 <body>
+<div class="page-frame">
+{_render_ad_slot("side-left", "Реклама", "160×600", "ad-side ad-side-left")}
+{_render_ad_slot("side-right", "Реклама", "160×600", "ad-side ad-side-right")}
 <div class="wrap">
 <header class="hdr">
   <div class="hdr-top">
@@ -314,7 +379,9 @@ def _render_shell(
   </form>
 </header>
 <main class="main">
+{_render_ad_slot("top-banner", "Рекламный баннер", "970×90 / 728×90 / адаптивный", "ad-slot-top")}
 {body_html}
+{_render_ad_slot("bottom-banner", "Рекламный баннер", "970×90 / 728×90 / адаптивный", "ad-slot-bottom")}
 </main>
 <footer class="ftr">
   <div>Kino+ — быстрый каталог фильмов, сериалов и аниме</div>
@@ -326,6 +393,7 @@ def _render_shell(
     <a href="/old">Старая версия</a>
   </div>
 </footer>
+</div>
 </div>
 </body>
 </html>"""
@@ -617,8 +685,17 @@ def render_detail_page(
                 "target": str(ad_config.get("target") or "anime"),
                 "cooldown_min": max(0, min(int(ad_config.get("cooldown_min") or 0), 10080)),
             }
+    raw_media_key = str(item.get("bot_id") or "").strip()
+    if not raw_media_key:
+        if item.get("kp_id"):
+            raw_media_key = f"kp:{int(item.get('kp_id'))}"
+        elif item.get("imdb_id"):
+            raw_media_key = f"imdb:{str(item.get('imdb_id')).strip()}"
+    media_key = re.sub(r"[^A-Za-z0-9_:\-]", "", raw_media_key)[:64]
+
     player_cfg = {
         "botId": str(item.get("bot_id") or ""),
+        "mediaKey": media_key,
         "kpId": item.get("kp_id"),
         "imdbId": item.get("imdb_id") or "",
         "logo": logo_url,
@@ -1190,6 +1267,243 @@ def render_detail_page(
     }}).catch(function(){{}});
   }}
   setMode(mode);
+
+  // ---- Ratings (Like/Dislike) & Comments (Supabase via /api/media/*) ----
+  var mediaKey = String(CFG.mediaKey || "").trim();
+  var btnLike = document.getElementById("btnLike");
+  var btnDislike = document.getElementById("btnDislike");
+  var likeCnt = document.getElementById("likeCnt");
+  var dislikeCnt = document.getElementById("dislikeCnt");
+  var ratePct = document.getElementById("ratePct");
+  var cmtForm = document.getElementById("cmtForm");
+  var cmtName = document.getElementById("cmtName");
+  var cmtText = document.getElementById("cmtText");
+  var cmtChars = document.getElementById("cmtChars");
+  var cmtMsg = document.getElementById("cmtMsg");
+  var cmtSubmit = document.getElementById("cmtSubmit");
+  var cmtList = document.getElementById("cmtList");
+  var cmtCount = document.getElementById("cmtCount");
+  var curVote = 0;
+  var curComments = [];
+  var rateBusy = false;
+
+  try {{
+    var savedAuthor = localStorage.getItem("kino_cmt_name") || "";
+    if (savedAuthor && cmtName && !cmtName.value) cmtName.value = savedAuthor.slice(0, 40);
+  }} catch(e){{}}
+
+  function setCmtMsg(text, kind){{
+    if (!cmtMsg) return;
+    cmtMsg.textContent = text || "";
+    cmtMsg.className = "cmt-msg" + (kind ? (" " + kind) : "");
+  }}
+  function renderRating(likes, dislikes, userVote){{
+    var l = Math.max(0, Number(likes) || 0);
+    var d = Math.max(0, Number(dislikes) || 0);
+    curVote = (userVote === 1 || userVote === -1) ? userVote : 0;
+    if (likeCnt) likeCnt.textContent = String(l);
+    if (dislikeCnt) dislikeCnt.textContent = String(d);
+    if (btnLike) {{
+      btnLike.classList.toggle("active-like", curVote === 1);
+      btnLike.setAttribute("aria-pressed", curVote === 1 ? "true" : "false");
+    }}
+    if (btnDislike) {{
+      btnDislike.classList.toggle("active-dislike", curVote === -1);
+      btnDislike.setAttribute("aria-pressed", curVote === -1 ? "true" : "false");
+    }}
+    if (ratePct) {{
+      var total = l + d;
+      ratePct.textContent = total > 0 ? (Math.round((l / total) * 100) + "%") : "";
+    }}
+  }}
+  function formatDateRu(raw){{
+    if (!raw) return "";
+    try {{
+      var dt = new Date(raw);
+      if (isNaN(dt.getTime())) return "";
+      return dt.toLocaleString("ru-RU", {{day:"2-digit", month:"2-digit", year:"numeric", hour:"2-digit", minute:"2-digit"}});
+    }} catch(e){{ return ""; }}
+  }}
+  function renderComments(list){{
+    curComments = Array.isArray(list) ? list : [];
+    if (cmtCount) cmtCount.textContent = String(curComments.length);
+    if (!cmtList) return;
+    cmtList.innerHTML = "";
+    if (!curComments.length) {{
+      var empty = document.createElement("div");
+      empty.className = "cmt-empty";
+      empty.textContent = "Пока нет комментариев. Будьте первым!";
+      cmtList.appendChild(empty);
+      return;
+    }}
+    curComments.forEach(function(c){{
+      var item = document.createElement("article");
+      item.className = "cmt-item";
+      var top = document.createElement("div");
+      top.className = "cmt-item-top";
+      var author = document.createElement("span");
+      author.className = "cmt-author";
+      author.textContent = String(c.author_name || "Гость");
+      top.appendChild(author);
+      if (c.is_verified) {{
+        var badge = document.createElement("span");
+        badge.className = "cmt-badge";
+        badge.textContent = "профиль";
+        top.appendChild(badge);
+      }}
+      var dtTxt = formatDateRu(c.created_at);
+      if (dtTxt) {{
+        var dt = document.createElement("span");
+        dt.className = "cmt-date";
+        dt.textContent = dtTxt;
+        top.appendChild(dt);
+      }}
+      if (c.is_own && c.id) {{
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "cmt-del";
+        del.textContent = "Удалить";
+        var armed = false;
+        var armTimer = null;
+        del.onclick = function(){{
+          if (!armed) {{
+            armed = true;
+            del.textContent = "Точно удалить?";
+            armTimer = setTimeout(function(){{ armed = false; del.textContent = "Удалить"; }}, 4000);
+            return;
+          }}
+          if (armTimer) clearTimeout(armTimer);
+          del.disabled = true;
+          fetch("/api/media/comments/" + encodeURIComponent(String(c.id)), {{
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: {{"X-Requested-With": "fetch"}}
+          }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+            if (res.ok) {{
+              renderComments(curComments.filter(function(x){{ return String(x.id) !== String(c.id); }}));
+              setCmtMsg("Комментарий удалён", "ok");
+            }} else {{
+              del.disabled = false;
+              armed = false;
+              del.textContent = "Удалить";
+              setCmtMsg((res.data && res.data.error) || "Не удалось удалить", "err");
+            }}
+          }}).catch(function(){{
+            del.disabled = false;
+            armed = false;
+            del.textContent = "Удалить";
+            setCmtMsg("Ошибка сети", "err");
+          }});
+        }};
+        top.appendChild(del);
+      }}
+      var body = document.createElement("p");
+      body.className = "cmt-body";
+      body.textContent = String(c.body || "");
+      item.appendChild(top);
+      item.appendChild(body);
+      cmtList.appendChild(item);
+    }});
+  }}
+  function loadFeedback(){{
+    if (!mediaKey) return;
+    fetch("/api/media/feedback?id=" + encodeURIComponent(mediaKey), {{
+      credentials: "same-origin",
+      cache: "no-store"
+    }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+      if (!res.ok || !res.data) {{
+        if (cmtList) {{
+          cmtList.innerHTML = "";
+          var er = document.createElement("div");
+          er.className = "cmt-empty";
+          er.textContent = (res.data && res.data.error) || "Оценки и комментарии временно недоступны";
+          cmtList.appendChild(er);
+        }}
+        return;
+      }}
+      renderRating(res.data.likes, res.data.dislikes, res.data.user_vote);
+      renderComments(res.data.comments || []);
+      if (res.data.viewer && res.data.viewer.signed_in && cmtName && res.data.viewer.display_name) {{
+        cmtName.value = res.data.viewer.display_name;
+        cmtName.readOnly = true;
+        cmtName.title = "Имя берётся из вашего аккаунта";
+      }}
+    }}).catch(function(){{
+      if (cmtList) {{
+        cmtList.innerHTML = "";
+        var er = document.createElement("div");
+        er.className = "cmt-empty";
+        er.textContent = "Не удалось загрузить комментарии";
+        cmtList.appendChild(er);
+      }}
+    }});
+  }}
+  function sendVote(val){{
+    if (!mediaKey || rateBusy) return;
+    var nextVote = (curVote === val) ? 0 : val;
+    rateBusy = true;
+    if (btnLike) btnLike.disabled = true;
+    if (btnDislike) btnDislike.disabled = true;
+    fetch("/api/media/rate", {{
+      method: "POST",
+      credentials: "same-origin",
+      headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
+      body: JSON.stringify({{media_key: mediaKey, vote: nextVote}})
+    }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+      if (res.ok && res.data) {{
+        renderRating(res.data.likes, res.data.dislikes, res.data.user_vote);
+      }} else {{
+        setCmtMsg((res.data && res.data.error) || "Не удалось сохранить оценку", "err");
+      }}
+    }}).catch(function(){{
+      setCmtMsg("Ошибка сети при сохранении оценки", "err");
+    }}).finally(function(){{
+      rateBusy = false;
+      if (btnLike) btnLike.disabled = false;
+      if (btnDislike) btnDislike.disabled = false;
+    }});
+  }}
+  if (btnLike) btnLike.onclick = function(){{ sendVote(1); }};
+  if (btnDislike) btnDislike.onclick = function(){{ sendVote(-1); }};
+  if (cmtText && cmtChars) {{
+    var updChars = function(){{ cmtChars.textContent = cmtText.value.length + " / 1000"; }};
+    cmtText.oninput = updChars;
+    updChars();
+  }}
+  if (cmtForm) {{
+    cmtForm.onsubmit = function(ev){{
+      ev.preventDefault();
+      if (!mediaKey || !cmtText) return;
+      var textVal = cmtText.value.trim();
+      var nameVal = cmtName ? cmtName.value.trim() : "";
+      if (textVal.length < 2) {{ setCmtMsg("Напишите минимум 2 символа", "err"); return; }}
+      if (cmtSubmit) cmtSubmit.disabled = true;
+      setCmtMsg("Отправка...", "");
+      fetch("/api/media/comments", {{
+        method: "POST",
+        credentials: "same-origin",
+        headers: {{"Content-Type": "application/json", "X-Requested-With": "fetch"}},
+        body: JSON.stringify({{media_key: mediaKey, author_name: nameVal, body: textVal}})
+      }}).then(function(r){{ return r.json().then(function(d){{ return {{ok: r.ok, data: d}}; }}); }}).then(function(res){{
+        if (res.ok && res.data && res.data.comment) {{
+          try {{
+            if (cmtName && !cmtName.readOnly && nameVal) localStorage.setItem("kino_cmt_name", nameVal.slice(0, 40));
+          }} catch(e){{}}
+          cmtText.value = "";
+          if (cmtChars) cmtChars.textContent = "0 / 1000";
+          renderComments([res.data.comment].concat(curComments));
+          setCmtMsg("Комментарий опубликован", "ok");
+        }} else {{
+          setCmtMsg((res.data && res.data.error) || "Не удалось отправить комментарий", "err");
+        }}
+      }}).catch(function(){{
+        setCmtMsg("Ошибка сети при отправке", "err");
+      }}).finally(function(){{
+        if (cmtSubmit) cmtSubmit.disabled = false;
+      }});
+    }};
+  }}
+  loadFeedback();
 }})();
 </script>"""
 
@@ -1221,8 +1535,34 @@ def render_detail_page(
 <div class="p-bar">
   {switcher_html}
   <span id="voWrap" style="display:none;align-items:center;gap:6px"><select class="vo-sel" id="voSel" aria-label="Выбор озвучки"></select></span>
+  <div class="rate-wrap" role="group" aria-label="Оценка видео">
+    <button type="button" class="rate-btn" id="btnLike" aria-pressed="false" title="Нравится">👍 <span id="likeCnt">0</span></button>
+    <button type="button" class="rate-btn" id="btnDislike" aria-pressed="false" title="Не нравится">👎 <span id="dislikeCnt">0</span></button>
+    <span class="rate-pct" id="ratePct"></span>
+  </div>
 </div>
 {eps_html}
+{_render_ad_slot("below-player", "Рекламный баннер под плеером", "728×90 / адаптивный", "ad-slot-mid")}
+<section class="cmt-sec" id="comments" aria-label="Комментарии">
+  <div class="cmt-head">
+    <h2>Комментарии</h2>
+    <span class="cmt-count" id="cmtCount">0</span>
+  </div>
+  <form class="cmt-form" id="cmtForm" autocomplete="off">
+    <div class="cmt-row">
+      <input class="cmt-name" id="cmtName" type="text" maxlength="40" placeholder="Ваше имя (необязательно)" aria-label="Ваше имя" />
+    </div>
+    <textarea class="cmt-text" id="cmtText" maxlength="1000" placeholder="Напишите комментарий к видео..." aria-label="Текст комментария"></textarea>
+    <div class="cmt-foot">
+      <span class="cmt-msg" id="cmtMsg" role="status" aria-live="polite"></span>
+      <div class="cmt-meta-r">
+        <span class="cmt-chars" id="cmtChars">0 / 1000</span>
+        <button type="submit" class="cmt-submit" id="cmtSubmit">Отправить</button>
+      </div>
+    </div>
+  </form>
+  <div class="cmt-list" id="cmtList"><div class="cmt-empty">Загрузка комментариев...</div></div>
+</section>
 {sim_html}
 {inline_js}"""
 

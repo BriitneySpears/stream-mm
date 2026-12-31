@@ -65,7 +65,7 @@ from grabber import (
 )
 from kinopoisk import KinopoiskClient, parse_kp_id
 from omdb import OmdbClient, parse_imdb_id
-from supabase_auth import SESSION_COOKIE_NAME, SESSION_TTL_DAYS, SupabaseAuthManager
+from supabase_auth import SESSION_COOKIE_NAME, SESSION_TTL_DAYS, VISITOR_TOKEN_RE, SupabaseAuthManager
 from developer_api import (
     DeveloperAPIManager,
     PLAN_CONFIGS,
@@ -19423,6 +19423,177 @@ async def handle_embed_stream(request):
     return await handle_stream(request, override_message_id=stream_id, embed_allowed_origin=embed_allowed_origin)
 
 
+VISITOR_COOKIE_NAME = "kino_vid"
+VISITOR_COOKIE_TTL_SEC = 365 * 86400
+
+
+def _set_visitor_cookie(resp: web.Response, request, token: str) -> None:
+    is_https = _is_https_request(request)
+    if is_https:
+        cookie = (
+            f"{VISITOR_COOKIE_NAME}={token}; Path=/; Max-Age={VISITOR_COOKIE_TTL_SEC}; "
+            "HttpOnly; Secure; SameSite=Lax"
+        )
+    else:
+        cookie = (
+            f"{VISITOR_COOKIE_NAME}={token}; Path=/; Max-Age={VISITOR_COOKIE_TTL_SEC}; "
+            "HttpOnly; SameSite=Lax"
+        )
+    resp.headers.add("Set-Cookie", cookie)
+
+
+def _passes_media_csrf(request, used_cookie: bool = True) -> bool:
+    """Require same-origin Origin (when sent) or explicit X-Requested-With header."""
+    raw_origin = str(request.headers.get("Origin") or "").strip()
+    if raw_origin:
+        origin_url, origin_host = _normalize_origin_header(raw_origin)
+        if not origin_url or not origin_host:
+            return False
+        expected_host = (
+            str(request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "")
+            .split(",", 1)[0]
+            .strip()
+            .lower()
+            .split(":", 1)[0]
+        )
+        if expected_host and origin_host == expected_host:
+            return True
+        return _is_own_or_tg_host(origin_host, request)
+    if not used_cookie:
+        return True
+    return bool(str(request.headers.get("X-Requested-With") or "").strip())
+
+
+def _resolve_media_voter(
+    request,
+    user: dict[str, Any] | None,
+    *,
+    allow_create: bool = False,
+) -> tuple[str, str | None, str | None]:
+    """Return (voter_hash, user_id, new_guest_cookie_token)."""
+    if user and isinstance(user, dict):
+        uid = str(user.get("id") or "").strip()
+        if uid:
+            return auth_manager.hash_voter_key(f"u:{uid}"), uid, None
+    raw_tok = str(request.cookies.get(VISITOR_COOKIE_NAME) or "").strip()
+    if raw_tok and VISITOR_TOKEN_RE.match(raw_tok):
+        return auth_manager.hash_voter_key(f"v:{raw_tok}"), None, None
+    if allow_create:
+        new_tok = secrets.token_urlsafe(24)
+        return auth_manager.hash_voter_key(f"v:{new_tok}"), None, new_tok
+    return "", None, None
+
+
+async def handle_media_feedback(request):
+    media_key = str(request.query.get("id") or request.query.get("media_key") or "").strip()
+    limit_raw = request.query.get("limit") or "50"
+    try:
+        limit = max(1, min(100, int(limit_raw)))
+    except Exception:
+        limit = 50
+    user, _, _ = await _get_authenticated_user(request)
+    voter_hash, user_id, _ = _resolve_media_voter(request, user, allow_create=False)
+    status, payload = await auth_manager.get_media_feedback(
+        media_key,
+        voter_hash=voter_hash,
+        user_id=user_id,
+        limit=limit,
+    )
+    if status == 200 and user:
+        ser = auth_manager.serialize_user(user)
+        payload["viewer"] = {
+            "signed_in": True,
+            "display_name": (ser or {}).get("display_name") or "",
+        }
+    elif status == 200:
+        payload["viewer"] = {"signed_in": False, "display_name": ""}
+    return _no_store_json(payload, status=status)
+
+
+async def handle_media_rate(request):
+    user, _, used_cookie = await _get_authenticated_user(request)
+    if not _passes_media_csrf(request, used_cookie=True if not user else used_cookie):
+        return _no_store_json({"error": "Запрос отклонён проверкой источника"}, status=403)
+    data = await _read_json_dict(request)
+    if data is None:
+        return _no_store_json({"error": "Некорректный JSON"}, status=400)
+
+    media_key = data.get("media_key") or data.get("id")
+    vote_val = data.get("vote")
+    if isinstance(vote_val, bool) or not isinstance(vote_val, int) or vote_val not in (-1, 0, 1):
+        return _no_store_json({"error": "Оценка должна быть 1, -1 или 0"}, status=400)
+
+    voter_hash, user_id, new_tok = _resolve_media_voter(request, user, allow_create=(vote_val != 0))
+    if not voter_hash and vote_val == 0:
+        status, payload = await auth_manager.get_media_feedback(media_key, limit=1)
+        if status != 200:
+            return _no_store_json(payload, status=status)
+        return _no_store_json({
+            "ok": True,
+            "media_key": payload.get("media_key"),
+            "likes": payload.get("likes", 0),
+            "dislikes": payload.get("dislikes", 0),
+            "user_vote": 0,
+        })
+
+    client_ip = _get_request_client_ip(request)
+    status, payload = await auth_manager.set_media_rating(
+        media_key,
+        vote_val,
+        voter_hash=voter_hash,
+        user_id=user_id,
+        client_ip=client_ip,
+    )
+    resp = _no_store_json(payload, status=status)
+    if status == 200 and new_tok:
+        _set_visitor_cookie(resp, request, new_tok)
+    return resp
+
+
+async def handle_media_comment_create(request):
+    user, _, used_cookie = await _get_authenticated_user(request)
+    if not _passes_media_csrf(request, used_cookie=True if not user else used_cookie):
+        return _no_store_json({"error": "Запрос отклонён проверкой источника"}, status=403)
+    data = await _read_json_dict(request)
+    if data is None:
+        return _no_store_json({"error": "Некорректный JSON"}, status=400)
+
+    media_key = data.get("media_key") or data.get("id")
+    author_name = data.get("author_name") or ""
+    body_text = data.get("body") or ""
+
+    voter_hash, _, new_tok = _resolve_media_voter(request, user, allow_create=True)
+    client_ip = _get_request_client_ip(request)
+    status, payload = await auth_manager.add_media_comment(
+        media_key,
+        author_name,
+        body_text,
+        voter_hash=voter_hash,
+        user=user,
+        client_ip=client_ip,
+    )
+    resp = _no_store_json(payload, status=status)
+    if status == 201 and new_tok:
+        _set_visitor_cookie(resp, request, new_tok)
+    return resp
+
+
+async def handle_media_comment_delete(request):
+    user, _, used_cookie = await _get_authenticated_user(request)
+    if not _passes_media_csrf(request, used_cookie=True if not user else used_cookie):
+        return _no_store_json({"error": "Запрос отклонён проверкой источника"}, status=403)
+    comment_id = str(request.match_info.get("id") or "").strip()
+    voter_hash, user_id, _ = _resolve_media_voter(request, user, allow_create=False)
+    client_ip = _get_request_client_ip(request)
+    status, payload = await auth_manager.delete_media_comment(
+        comment_id,
+        voter_hash=voter_hash,
+        user_id=user_id,
+        client_ip=client_ip,
+    )
+    return _no_store_json(payload, status=status)
+
+
 def create_app():
     """Create aiohttp application with routes."""
     app = web.Application(middlewares=[_http_error_safety_middleware])
@@ -19501,6 +19672,10 @@ def create_app():
     app.router.add_post("/api/verify/turnstile", handle_verify_turnstile)
     app.router.add_post("/api/support", handle_support_submit)
     app.router.add_post("/api/report", handle_report_submit)
+    app.router.add_get("/api/media/feedback", handle_media_feedback)
+    app.router.add_post("/api/media/rate", handle_media_rate)
+    app.router.add_post("/api/media/comments", handle_media_comment_create)
+    app.router.add_delete("/api/media/comments/{id}", handle_media_comment_delete)
     app.router.add_get("/api/auth/me", handle_auth_me)
     app.router.add_post("/api/auth/email/send", handle_auth_email_send)
     app.router.add_post("/api/auth/email/verify", handle_auth_email_verify)
