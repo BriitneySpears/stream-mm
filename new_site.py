@@ -7,15 +7,146 @@ from __future__ import annotations
 
 import html
 import json
+import re
+from typing import Any
 
 
 def _esc(val: object) -> str:
     return html.escape(str(val or ""), quote=True)
 
 
-def render_new_site_html(*, base_url: str = "https://ikino.plus") -> str:
+def _safe_url(raw: Any, allow_relative: bool = False) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s.lower().startswith(("http://", "https://")):
+        return s
+    if allow_relative and s.startswith("/") and not s.startswith("//"):
+        return s
+    return ""
+
+
+def _type_label(it: dict[str, Any]) -> str:
+    t = str(it.get("type") or "").strip().lower()
+    if t in ("serial", "series", "tv"):
+        return "Сериал"
+    if t == "anime":
+        return "Аниме"
+    if t in ("movie", "film"):
+        return "Фильм"
+    seasons = it.get("seasons") or []
+    if isinstance(seasons, list) and len(seasons) > 1:
+        return "Сериал"
+    return "Фильм"
+
+
+def _compact_initial_item(it: dict[str, Any]) -> dict[str, Any]:
+    raw_seasons = it.get("seasons") if isinstance(it.get("seasons"), list) else []
+    seasons_out: list[dict[str, Any]] = []
+    for s in raw_seasons[:30]:
+        if not isinstance(s, dict):
+            continue
+        eps_out = []
+        for e in (s.get("episodes") or [])[:200]:
+            if not isinstance(e, dict):
+                continue
+            eps_out.append({
+                "number": int(e.get("number") or 1),
+                "url": _safe_url(e.get("url"), allow_relative=True),
+            })
+        seasons_out.append({"season": int(s.get("season") or 1), "episodes": eps_out})
+
+    alt = it.get("alt_player") if isinstance(it.get("alt_player"), dict) else None
+    alt_out = None
+    if alt:
+        alt_out = {
+            "publisher_id": str(alt.get("publisher_id") or ""),
+            "data_type": str(alt.get("data_type") or ""),
+            "data_id": str(alt.get("data_id") or ""),
+            "embed_type": str(alt.get("embed_type") or ""),
+            "embed_id": str(alt.get("embed_id") or ""),
+            "iframe_url": _safe_url(alt.get("iframe_url")),
+        }
+
+    return {
+        "bot_id": str(it.get("bot_id") or ""),
+        "kp_id": it.get("kp_id"),
+        "imdb_id": str(it.get("imdb_id") or ""),
+        "title": str(it.get("title") or "Без названия").strip(),
+        "original_title": str(it.get("original_title") or "").strip(),
+        "type": str(it.get("type") or "").strip(),
+        "year": it.get("year"),
+        "rating_kp": it.get("rating_kp"),
+        "rating_imdb": it.get("rating_imdb"),
+        "countries": [str(c).strip() for c in (it.get("countries") or []) if str(c).strip()][:4],
+        "genres": [str(g).strip() for g in (it.get("genres") or []) if str(g).strip()][:5],
+        "poster": _safe_url(it.get("poster")),
+        "backdrop": _safe_url(it.get("backdrop")),
+        "description": str(it.get("description") or "").strip()[:1200],
+        "source_only": bool(it.get("source_only")),
+        "alt_player": alt_out,
+        "seasons": seasons_out,
+    }
+
+
+def _render_initial_row_html(it: dict[str, Any], idx: int) -> str:
+    title = str(it.get("title") or "Без названия")
+    orig = str(it.get("original_title") or "")
+    norm_t = re.sub(r"[^a-zа-я0-9]+", " ", title.lower().replace("ё", "е")).strip()
+    norm_o = re.sub(r"[^a-zа-я0-9]+", " ", orig.lower().replace("ё", "е")).strip()
+    display_title = f"{title} ({orig})" if (orig and norm_o != norm_t) else title
+    poster = _safe_url(it.get("poster"))
+    initial_ch = (title.strip()[:1] or "К").upper()
+    if poster:
+        thumb = (
+            f'<img src="{_esc(poster)}" alt="{_esc(title)}" loading="lazy" '
+            f'referrerpolicy="no-referrer" '
+            f'onerror="var s=document.createElement(\'span\');s.className=\'thumb-fallback\';s.textContent={_esc(json.dumps(initial_ch, ensure_ascii=False))};this.parentNode.replaceChild(s,this)" />'
+        )
+    else:
+        thumb = f'<span class="thumb-fallback">{_esc(initial_ch)}</span>'
+
+    meta_parts = [_type_label(it)]
+    if it.get("year"):
+        meta_parts.append(str(it["year"]))
+    if it.get("rating_kp"):
+        meta_parts.append(f'kp: {it["rating_kp"]}')
+    if it.get("rating_imdb"):
+        meta_parts.append(f'imdb: {it["rating_imdb"]}')
+
+    sub_parts = []
+    if it.get("countries"):
+        sub_parts.append(", ".join(it["countries"][:2]))
+    if it.get("genres"):
+        sub_parts.append(", ".join(it["genres"][:4]))
+    sub_html = f'<div class="row-sub">{_esc(" | ".join(sub_parts))}</div>' if sub_parts else ""
+
+    return (
+        f'<button type="button" class="media-row" data-init-idx="{idx}">'
+        f'<div class="thumb-wrap">{thumb}</div>'
+        f'<div class="row-body">'
+        f'<div class="row-title">{_esc(display_title)}</div>'
+        f'<div class="row-meta">{_esc(" | ".join(meta_parts))}</div>'
+        f'{sub_html}'
+        f'</div></button>'
+    )
+
+
+def render_new_site_html(
+    *,
+    base_url: str = "https://ikino.plus",
+    initial_items: list[dict[str, Any]] | None = None,
+) -> str:
     canonical = base_url.rstrip("/") + "/new"
     safe_canonical = _esc(canonical)
+    compact_init = [_compact_initial_item(x) for x in (initial_items or []) if isinstance(x, dict)][:60]
+    ssr_rows = "".join(_render_initial_row_html(it, i) for i, it in enumerate(compact_init))
+    seed_json = (
+        json.dumps(compact_init, ensure_ascii=False, separators=(",", ":"))
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
     ld_json = json.dumps(
         {
             "@context": "https://schema.org",
@@ -55,8 +186,8 @@ def render_new_site_html(*, base_url: str = "https://ikino.plus") -> str:
   --surface: #ffffff;
   --surface-soft: #efefef;
   --surface-active: #e6e1dc;
-  --glass: rgba(245, 245, 243, 0.84);
-  --glass-border: rgba(20, 20, 24, 0.07);
+  --glass: rgba(244, 244, 242, 0.82);
+  --glass-border: rgba(20, 20, 24, 0.08);
   --ink: #16161a;
   --ink-muted: #5f6069;
   --ink-soft: #858691;
@@ -70,6 +201,8 @@ def render_new_site_html(*, base_url: str = "https://ikino.plus") -> str:
   --radius-card: 18px;
   --shadow-glass: 0 10px 30px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.05);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring: cubic-bezier(0.32, 1.38, 0.46, 1);
+  --spring-soft: cubic-bezier(0.22, 1.08, 0.36, 1);
 }}
 * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
 html, body {{
@@ -82,6 +215,7 @@ html, body {{
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   color-scheme: light;
+  overflow-x: clip;
 }}
 a {{ color: var(--accent); text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
@@ -93,7 +227,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 .app-shell {{
   min-height: 100vh;
-  max-width: 1080px;
+  max-width: 960px;
   margin: 0 auto;
   padding: 0 18px calc(156px + env(safe-area-inset-bottom, 0px));
 }}
@@ -101,40 +235,52 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
 }}
 
-/* Top bar */
+/* Top bar with transparent Kino+ logo */
 .topbar {{
   position: sticky;
   top: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: 44px 1fr auto;
+  grid-template-columns: 96px 1fr 96px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: 58px;
   padding: 8px 0;
   background: rgba(250, 250, 250, 0.88);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }}
 .brand-btn {{
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 44px;
+  justify-content: flex-start;
   height: 44px;
-  padding: 0;
+  padding: 0 4px 0 0;
   border: 0;
   background: transparent;
   cursor: pointer;
-  border-radius: 12px;
-  transition: transform 0.16s var(--ease);
+  border-radius: 10px;
+  transition: transform 0.22s var(--spring);
 }}
-.brand-btn:hover {{ transform: scale(1.06); }}
-.brand-btn svg {{ width: 32px; height: 32px; display: block; }}
+.brand-btn:hover {{ transform: scale(1.04); }}
+.brand-btn:active {{ transform: scale(0.95); }}
+.brand-logo {{
+  height: 30px;
+  width: auto;
+  max-width: 92px;
+  object-fit: contain;
+  display: block;
+}}
+.brand-fallback {{
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.03em;
+}}
 .topbar-title {{
   margin: 0;
   text-align: center;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -142,6 +288,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   overflow: hidden;
   text-overflow: ellipsis;
 }}
+.topbar-right {{ display: flex; justify-content: flex-end; }}
 .topbar-link {{
   font-size: 13px;
   font-weight: 600;
@@ -153,40 +300,50 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }}
 .topbar-link:hover {{ color: var(--ink); background: var(--surface-soft); text-decoration: none; }}
 
-/* Views */
-.view {{ display: none; }}
-.view.active {{ display: block; }}
-
-/* List / grid */
-.media-list {{
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0;
-  margin-top: 6px;
+/* Smooth view transitions */
+@keyframes viewEnter {{
+  0% {{ opacity: 0; transform: translate3d(0, 18px, 0) scale(0.992); }}
+  100% {{ opacity: 1; transform: translate3d(0, 0, 0) scale(1); }}
 }}
-@media (min-width: 920px) {{
-  .media-list {{
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 28px;
-  }}
+.view {{ display: none; }}
+.view.active {{
+  display: block;
+  animation: viewEnter 0.36s var(--spring-soft) both;
+}}
+
+/* Single centered column feed */
+.section-head {{
+  max-width: 720px;
+  margin: 8px auto 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.section-sub {{ font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }}
+.media-list {{
+  max-width: 720px;
+  margin: 4px auto 0;
+  display: flex;
+  flex-direction: column;
 }}
 .media-row {{
   display: flex;
   align-items: center;
   gap: 14px;
   width: 100%;
-  padding: 12px 6px;
+  padding: 12px 8px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: transparent;
   text-align: left;
   cursor: pointer;
   min-height: 86px;
-  transition: background 0.16s var(--ease);
-  border-radius: 10px;
+  border-radius: 12px;
+  transition: background 0.16s var(--ease), transform 0.2s var(--spring);
 }}
-.media-row:hover {{ background: rgba(0, 0, 0, 0.03); }}
-.media-row:active {{ background: rgba(0, 0, 0, 0.055); }}
+.media-row:hover {{ background: rgba(0, 0, 0, 0.032); }}
+.media-row:active {{ transform: scale(0.985); background: rgba(0, 0, 0, 0.055); }}
 .thumb-wrap {{
   position: relative;
   flex: 0 0 64px;
@@ -199,12 +356,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   align-items: center;
   justify-content: center;
 }}
-.thumb-wrap img {{
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}}
+.thumb-wrap img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
 .thumb-fallback {{
   display: flex;
   align-items: center;
@@ -246,19 +398,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   text-overflow: ellipsis;
 }}
 .list-hint {{
+  max-width: 720px;
+  margin: 0 auto;
   padding: 28px 16px;
   text-align: center;
   color: var(--ink-muted);
   font-size: 14.5px;
 }}
-.section-head {{
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 8px 0 4px;
-}}
-.section-sub {{ font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }}
 .text-btn {{
   border: 0;
   background: transparent;
@@ -269,12 +415,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   padding: 8px 10px;
   border-radius: 10px;
   min-height: 40px;
+  transition: background 0.15s var(--ease);
 }}
 .text-btn:hover {{ background: rgba(29, 46, 184, 0.06); }}
 
 /* Player view */
 .player-layout {{
-  max-width: 860px;
+  max-width: 780px;
   margin: 6px auto 0;
 }}
 .player-heading {{
@@ -291,7 +438,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   width: 100%;
   aspect-ratio: 16 / 9;
   background: #000;
-  border-radius: 6px;
+  border-radius: 8px;
   overflow: hidden;
 }}
 .player-stage video,
@@ -315,16 +462,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   padding: 16px;
   text-align: center;
 }}
-.player-empty-btn {{
-  border: 0;
-  background: transparent;
-  color: #fff;
-  cursor: pointer;
-  padding: 12px;
-  border-radius: 50%;
-  transition: transform 0.16s var(--ease);
-}}
-.player-empty-btn:hover {{ transform: scale(1.08); }}
 .player-empty-msg {{ font-size: 13.5px; color: #b8b8c0; }}
 .player-retry {{
   border: 1px solid rgba(255,255,255,0.28);
@@ -338,7 +475,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   min-height: 40px;
 }}
 
-/* Tactile control strip (Screenshot 2) */
+/* Tactile control strip */
 .ctrl-grid-3 {{
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -377,10 +514,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 0.16s var(--ease), transform 0.12s var(--ease), color 0.16s var(--ease);
+  transition: background 0.16s var(--ease), transform 0.22s var(--spring), color 0.16s var(--ease);
 }}
 .ctrl-btn:hover {{ background: #e6e6e3; }}
-.ctrl-btn:active {{ transform: scale(0.98); }}
+.ctrl-btn:active {{ transform: scale(0.95); }}
 .ctrl-btn:disabled {{ opacity: 0.42; cursor: not-allowed; transform: none; }}
 .ctrl-btn.active {{ background: var(--surface-active); color: var(--accent); }}
 .ctrl-btn svg {{ width: 19px; height: 19px; flex: none; }}
@@ -554,22 +691,29 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }}
 .btn-soft:hover {{ background: #e5e5e1; text-decoration: none; }}
 
-/* Floating glass navigation — Screenshot 1 (Catalog) */
+/* Floating glass navigation with SPRING sliding pill */
 .float-stack {{
   position: fixed;
   left: 50%;
   bottom: max(12px, env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
   z-index: 40;
   width: min(560px, calc(100% - 24px));
   display: flex;
   flex-direction: column;
   gap: 8px;
-  align-items: flex-start;
+  align-items: center;
+  pointer-events: none;
+  transition: transform 0.36s var(--spring-soft), opacity 0.24s ease;
+}}
+.float-stack.is-away {{
+  opacity: 0;
+  transform: translate3d(-50%, 34px, 0);
   pointer-events: none;
 }}
 .float-stack > * {{ pointer-events: auto; }}
 .seg-glass {{
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -585,10 +729,25 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   scrollbar-width: none;
 }}
 .seg-glass::-webkit-scrollbar {{ display: none; }}
+.seg-thumb {{
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: calc(100% - 8px);
+  border-radius: 999px;
+  background: var(--surface-active);
+  z-index: 0;
+  pointer-events: none;
+  will-change: transform, width;
+  transition: transform 0.44s var(--spring), width 0.36s var(--spring-soft), opacity 0.18s ease;
+  opacity: 0;
+}}
 .seg-tab {{
+  position: relative;
+  z-index: 1;
   border: 0;
   background: transparent;
-  color: var(--ink);
+  color: var(--ink-muted);
   font-size: 13.5px;
   font-weight: 600;
   padding: 8px 14px;
@@ -597,9 +756,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   cursor: pointer;
   white-space: nowrap;
   flex: none;
-  transition: background 0.16s var(--ease), color 0.16s var(--ease);
+  transition: color 0.2s var(--ease), transform 0.2s var(--spring);
 }}
-.seg-tab.active {{ background: var(--surface-active); color: var(--ink); }}
+.seg-tab:active {{ transform: scale(0.94); }}
+.seg-tab.active {{ color: var(--ink); }}
 
 .search-bar-row {{
   display: flex;
@@ -648,25 +808,33 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   justify-content: center;
   color: var(--accent);
   cursor: pointer;
-  transition: transform 0.14s var(--ease);
+  transition: transform 0.22s var(--spring);
 }}
-.circle-glass:hover {{ transform: scale(1.05); }}
+.circle-glass:hover {{ transform: scale(1.06); }}
+.circle-glass:active {{ transform: scale(0.92); }}
 .circle-glass svg {{ width: 20px; height: 20px; }}
 
-/* Floating dock — Screenshot 2 (Player / Profile) */
+/* Floating dock (Player / Profile) with SPRING sliding pill */
 .player-dock {{
   position: fixed;
   left: 50%;
   bottom: max(14px, env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
   z-index: 40;
   display: flex;
   align-items: center;
   gap: 10px;
   pointer-events: none;
+  transition: transform 0.36s var(--spring-soft), opacity 0.24s ease;
+}}
+.player-dock.is-away {{
+  opacity: 0;
+  transform: translate3d(-50%, 34px, 0);
+  pointer-events: none;
 }}
 .player-dock > * {{ pointer-events: auto; }}
 .dock-pill {{
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -678,7 +846,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   -webkit-backdrop-filter: blur(22px);
   box-shadow: var(--shadow-glass);
 }}
+.dock-thumb {{
+  position: absolute;
+  top: 5px;
+  left: 0;
+  height: calc(100% - 10px);
+  border-radius: 999px;
+  background: var(--surface-active);
+  z-index: 0;
+  pointer-events: none;
+  will-change: transform, width;
+  transition: transform 0.44s var(--spring), width 0.36s var(--spring-soft), opacity 0.18s ease;
+  opacity: 0;
+}}
 .dock-tab {{
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -695,23 +878,32 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.16s var(--ease);
+  transition: transform 0.22s var(--spring);
 }}
+.dock-tab:active {{ transform: scale(0.93); }}
 .dock-tab svg {{ width: 20px; height: 20px; }}
-.dock-tab.active {{ background: var(--surface-active); }}
 
 .is-hidden {{ display: none !important; }}
 
-/* Bottom sheet drawer (Episodes / Voiceovers / Sources) */
+/* Smooth off-screen slide-up bottom sheet */
 .sheet-backdrop {{
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0);
+  backdrop-filter: blur(0px);
+  -webkit-backdrop-filter: blur(0px);
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  transition: background 0.28s ease, backdrop-filter 0.28s ease;
+  pointer-events: none;
+}}
+.sheet-backdrop.open {{
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  pointer-events: auto;
 }}
 .sheet {{
   width: min(640px, 100%);
@@ -722,6 +914,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   display: flex;
   flex-direction: column;
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.16);
+  transform: translate3d(0, 105%, 0);
+  will-change: transform;
+  transition: transform 0.42s var(--spring-soft);
+}}
+.sheet-backdrop.open .sheet {{
+  transform: translate3d(0, 0, 0);
+}}
+.sheet-backdrop.closing .sheet {{
+  transform: translate3d(0, 105%, 0);
+  transition: transform 0.26s cubic-bezier(0.4, 0, 1, 1);
 }}
 .sheet-handle {{
   width: 40px;
@@ -751,7 +953,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   border-radius: 999px;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
+  transition: transform 0.18s var(--spring), background 0.15s ease;
 }}
+.ep-chip:active {{ transform: scale(0.95); }}
 .ep-chip.active {{ background: var(--accent); color: #fff; }}
 .ep-grid {{
   display: grid;
@@ -773,7 +977,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+  transition: background 0.15s ease, transform 0.18s var(--spring);
 }}
+.sheet-item:hover {{ background: var(--surface-soft); }}
+.sheet-item:active {{ transform: scale(0.985); }}
 .sheet-item.active {{ background: var(--surface-active); color: var(--accent); }}
 
 /* Toast */
@@ -794,7 +1001,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 @media (max-width: 480px) {{
   .app-shell {{ padding: 0 12px calc(148px + env(safe-area-inset-bottom, 0px)); }}
-  .topbar-title {{ font-size: 18px; }}
+  .topbar {{ grid-template-columns: 76px 1fr 76px; }}
+  .brand-logo {{ height: 26px; max-width: 74px; }}
+  .topbar-title {{ font-size: 17px; }}
   .seg-tab {{ padding: 7px 11px; font-size: 13px; }}
   .dock-tab {{ min-width: 68px; padding: 4px 10px; }}
   .thumb-wrap {{ flex: 0 0 58px; width: 58px; height: 58px; }}
@@ -808,13 +1017,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 <div class="app-shell" id="appShell">
   <header class="topbar">
     <button type="button" class="brand-btn" id="brandBtn" aria-label="На главную Kino+">
-      <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <path d="M9 6.8L29.5 18L9 29.2V6.8Z" stroke="#2997ff" stroke-width="2.9" stroke-linejoin="round"/>
-        <path d="M9 18H21.5" stroke="#2997ff" stroke-width="2.6" stroke-linecap="round"/>
-      </svg>
+      <img class="brand-logo" src="/assets/kino_logo_light.png" alt="Kino+" onerror="this.style.display='none';this.nextElementSibling.style.display='inline'" /><span class="brand-fallback" style="display:none">Kino+</span>
     </button>
     <h1 class="topbar-title" id="topTitle">Популярные кино</h1>
-    <a class="topbar-link" href="/">К сайту</a>
+    <div class="topbar-right">
+      <a class="topbar-link" href="/">К сайту</a>
+    </div>
   </header>
 
   <main>
@@ -823,7 +1031,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
         <span class="section-sub" id="listCount"></span>
         <button type="button" class="text-btn is-hidden" id="clearHistoryBtn">Очистить историю</button>
       </div>
-      <div class="media-list" id="mediaList"></div>
+      <div class="media-list" id="mediaList">{ssr_rows}</div>
       <div class="list-hint is-hidden" id="listHint"></div>
     </section>
 
@@ -909,9 +1117,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   </main>
 </div>
 
-<!-- Floating navigation for list tabs (Screenshot 1) -->
+<!-- Floating navigation for list tabs with spring sliding indicator -->
 <nav class="float-stack" id="listFloat" aria-label="Навигация каталога">
-  <div class="seg-glass" role="tablist">
+  <div class="seg-glass" id="segGlass" role="tablist">
+    <span class="seg-thumb" id="segThumb" aria-hidden="true"></span>
     <button type="button" class="seg-tab" data-tab="search" role="tab">Поиск</button>
     <button type="button" class="seg-tab" data-tab="history" role="tab">История</button>
     <button type="button" class="seg-tab active" data-tab="popular" role="tab">Популярные</button>
@@ -928,9 +1137,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   </div>
 </nav>
 
-<!-- Floating dock for Player / Profile (Screenshot 2) -->
-<nav class="player-dock is-hidden" id="playerDock" aria-label="Навигация плеера">
-  <div class="dock-pill">
+<!-- Floating dock for Player / Profile with spring sliding indicator -->
+<nav class="player-dock is-hidden is-away" id="playerDock" aria-label="Навигация плеера">
+  <div class="dock-pill" id="dockPill">
+    <span class="dock-thumb" id="dockThumb" aria-hidden="true"></span>
     <button type="button" class="dock-tab active" id="dockPlayerBtn">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M6 4.8L19.5 12L6 19.2V4.8Z"/><path d="M6 12H14" stroke-linecap="round"/></svg>
       <span>Плеер</span>
@@ -950,7 +1160,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 </nav>
 
 <div class="sheet-backdrop is-hidden" id="sheetBackdrop" role="dialog" aria-modal="true">
-  <div class="sheet">
+  <div class="sheet" id="sheetPanel">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
       <h3 class="sheet-title" id="sheetTitle"></h3>
@@ -963,17 +1173,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 <div class="toast is-hidden" id="toast" role="status" aria-live="polite"></div>
 
 <script>
+window.__KINO_NEW_INIT__ = {seed_json};
 (function(){{
   var LS_HIST = "kino_new_history_v1";
   var LS_FAVS = "kino_new_favs_v1";
   var LS_VO_PFX = "kino_ext_vo_";
+  var initSeed = Array.isArray(window.__KINO_NEW_INIT__) ? window.__KINO_NEW_INIT__ : [];
 
   var state = {{
     view: "list",
     tab: "popular",
     query: "",
-    catalog: [],
-    catalogLoaded: false,
+    catalog: initSeed,
+    catalogLoaded: initSeed.length > 0,
     catalogRequiresAuth: false,
     searchResults: [],
     searchLoading: false,
@@ -993,7 +1205,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
     sdkState: "idle",
     sdkCbs: [],
     p2MountedKey: "",
-    p2Watchdog: null
+    p2Watchdog: null,
+    sheetCloseTimer: null
   }};
 
   function $(id){{ return document.getElementById(id); }}
@@ -1039,6 +1252,36 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
     if (seasons.length === 1 && Array.isArray(seasons[0].episodes) && seasons[0].episodes.length > 1) return true;
     return false;
   }}
+
+  /* ---- Spring sliding pill indicators ---- */
+  function moveThumb(container, thumb, activeBtn, instant){{
+    if (!container || !thumb || !activeBtn) return;
+    var w = activeBtn.offsetWidth;
+    var x = activeBtn.offsetLeft;
+    if (!w) return;
+    if (instant) {{
+      var prev = thumb.style.transition;
+      thumb.style.transition = "none";
+      thumb.style.width = w + "px";
+      thumb.style.transform = "translate3d(" + x + "px,0,0)";
+      thumb.style.opacity = "1";
+      void thumb.offsetWidth;
+      thumb.style.transition = prev || "";
+    }} else {{
+      thumb.style.width = w + "px";
+      thumb.style.transform = "translate3d(" + x + "px,0,0)";
+      thumb.style.opacity = "1";
+    }}
+  }}
+  function syncSegThumb(instant){{
+    var active = document.querySelector(".seg-tab.active");
+    moveThumb($("segGlass"), $("segThumb"), active, instant);
+  }}
+  function syncDockThumb(instant){{
+    var active = document.querySelector(".dock-tab.active");
+    moveThumb($("dockPill"), $("dockThumb"), active, instant);
+  }}
+
   function loadLsArr(key){{
     try {{
       var raw = localStorage.getItem(key);
@@ -1192,6 +1435,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
     document.querySelectorAll(".seg-tab").forEach(function(b){{
       b.classList.toggle("active", b.getAttribute("data-tab") === state.tab);
     }});
+    syncSegThumb(false);
 
     var titleMap = {{
       search: "Поиск",
@@ -1246,17 +1490,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
         return;
       }}
       if (state.query.trim().length < 2) {{
-        hintEl.textContent = "Введите минимум 2 символа в поле поиска внизу.";
-        hintEl.classList.remove("is-hidden");
-        return;
-      }}
-      items = state.searchResults;
-      if (items.length) {{
-        headEl.classList.remove("is-hidden");
-        cntEl.textContent = "Найдено: " + items.length;
+        items = sortedPopular().slice(0, 60);
+        if (items.length) {{
+          headEl.classList.remove("is-hidden");
+          cntEl.textContent = "Популярные фильмы и сериалы";
+        }} else {{
+          hintEl.textContent = "Введите название фильма в поиске ниже.";
+          hintEl.classList.remove("is-hidden");
+        }}
       }} else {{
-        hintEl.textContent = "Ничего не найдено по запросу «" + state.query.trim() + "».";
-        hintEl.classList.remove("is-hidden");
+        items = state.searchResults;
+        if (items.length) {{
+          headEl.classList.remove("is-hidden");
+          cntEl.textContent = "Найдено: " + items.length;
+        }} else {{
+          hintEl.textContent = "Ничего не найдено по запросу «" + state.query.trim() + "».";
+          hintEl.classList.remove("is-hidden");
+        }}
       }}
     }}
 
@@ -1320,20 +1570,44 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
   function setView(v){{
     state.view = v;
-    $("viewList").classList.toggle("active", v === "list");
-    $("viewPlayer").classList.toggle("active", v === "player");
-    $("viewProfile").classList.toggle("active", v === "profile");
-    $("listFloat").classList.toggle("is-hidden", v !== "list");
-    $("playerDock").classList.toggle("is-hidden", v === "list");
+    ["viewList", "viewPlayer", "viewProfile"].forEach(function(id){{
+      var elV = $(id);
+      var isTarget = (id === "viewList" && v === "list") || (id === "viewPlayer" && v === "player") || (id === "viewProfile" && v === "profile");
+      if (isTarget) {{
+        elV.classList.remove("active");
+        void elV.offsetWidth;
+        elV.classList.add("active");
+      }} else {{
+        elV.classList.remove("active");
+      }}
+    }});
+
+    var listFloat = $("listFloat");
+    var playerDock = $("playerDock");
+    if (v === "list") {{
+      listFloat.classList.remove("is-hidden");
+      requestAnimationFrame(function(){{ listFloat.classList.remove("is-away"); syncSegThumb(true); }});
+      playerDock.classList.add("is-away");
+      playerDock.classList.add("is-hidden");
+    }} else {{
+      listFloat.classList.add("is-away");
+      listFloat.classList.add("is-hidden");
+      playerDock.classList.remove("is-hidden");
+      requestAnimationFrame(function(){{ playerDock.classList.remove("is-away"); syncDockThumb(false); }});
+    }}
+
     $("appShell").classList.toggle("in-player", v !== "list");
     $("dockPlayerBtn").classList.toggle("active", v === "player");
     $("dockProfileBtn").classList.toggle("active", v === "profile");
+    $("dockCatalogBtn").classList.remove("active");
+
     if (v === "list") renderList();
     else if (v === "player") $("topTitle").textContent = "Плеер";
     else if (v === "profile") {{
       $("topTitle").textContent = "Профиль";
       renderProfile();
     }}
+    if (v !== "list") requestAnimationFrame(function(){{ syncDockThumb(false); }});
     window.scrollTo({{top: 0, behavior: "auto"}});
   }}
 
@@ -1732,16 +2006,31 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
       }}).catch(function(){{ showToast("Ошибка сети"); }});
   }}
 
-  /* ---- Bottom Sheet ---- */
+  /* ---- Smooth off-screen Bottom Sheet ---- */
   function openSheet(title, buildFn){{
+    var bd = $("sheetBackdrop");
+    if (state.sheetCloseTimer) {{ clearTimeout(state.sheetCloseTimer); state.sheetCloseTimer = null; }}
     $("sheetTitle").textContent = title;
     var body = $("sheetBody");
     body.innerHTML = "";
     buildFn(body);
-    $("sheetBackdrop").classList.remove("is-hidden");
+    bd.classList.remove("closing");
+    bd.classList.remove("is-hidden");
+    void bd.offsetWidth;
+    requestAnimationFrame(function(){{
+      bd.classList.add("open");
+    }});
   }}
   function closeSheet(){{
-    $("sheetBackdrop").classList.add("is-hidden");
+    var bd = $("sheetBackdrop");
+    if (bd.classList.contains("is-hidden")) return;
+    bd.classList.remove("open");
+    bd.classList.add("closing");
+    if (state.sheetCloseTimer) clearTimeout(state.sheetCloseTimer);
+    state.sheetCloseTimer = setTimeout(function(){{
+      bd.classList.add("is-hidden");
+      bd.classList.remove("closing");
+    }}, 280);
   }}
 
   /* ---- Profile ---- */
@@ -1804,6 +2093,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   }}
 
   /* ---- Bind events ---- */
+  // Make SSR initial rows immediately interactive
+  document.querySelectorAll("#mediaList .media-row[data-init-idx]").forEach(function(b){{
+    b.onclick = function(){{
+      var idx = Number(b.getAttribute("data-init-idx"));
+      if (state.catalog[idx]) openPlayer(state.catalog[idx], 1, 1);
+    }};
+  }});
+
   $("brandBtn").onclick = function(){{
     setView("list");
     state.tab = "popular";
@@ -1851,7 +2148,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
     setView("list");
     state.tab = "search";
     renderList();
-    setTimeout(function(){{ $("searchInput").focus(); }}, 60);
+    setTimeout(function(){{ $("searchInput").focus(); }}, 80);
   }};
 
   $("btnPrevEp").onclick = function(){{
@@ -1971,6 +2268,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   $("sheetBackdrop").onclick = function(ev){{
     if (ev.target === $("sheetBackdrop")) closeSheet();
   }};
+  document.addEventListener("keydown", function(ev){{
+    if (ev.key === "Escape") closeSheet();
+  }});
   $("cmtForm").onsubmit = function(ev){{
     ev.preventDefault();
     var mk = itemKey(state.item);
@@ -2012,6 +2312,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
       }});
   }};
 
+  /* ---- Keep spring pill indicators aligned ---- */
+  window.addEventListener("resize", function(){{
+    if (state.view === "list") syncSegThumb(true);
+    else syncDockThumb(true);
+  }});
+  if (document.fonts && document.fonts.ready) {{
+    document.fonts.ready.then(function(){{
+      if (state.view === "list") syncSegThumb(true);
+      else syncDockThumb(true);
+    }});
+  }}
+  requestAnimationFrame(function(){{ syncSegThumb(true); }});
+
   /* ---- Bootstrap ---- */
   function openInitialFromPath(){{
     var m = window.location.pathname.match(/^\\/new\\/watch\\/([^/]+)$/);
@@ -2025,6 +2338,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
         .then(function(d){{ if (d && d.item) openPlayer(d.item, 1, 1); }})
         .catch(function(){{}});
     }}
+  }}
+
+  if (initSeed.length) {{
+    openInitialFromPath();
   }}
 
   fetch("/api/auth/me", {{credentials: "same-origin", cache: "no-store"}})
@@ -2041,15 +2358,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
         renderList();
         return;
       }}
-      state.catalog = (d && Array.isArray(d.items)) ? d.items : [];
+      state.catalog = (d && Array.isArray(d.items)) ? d.items : state.catalog;
       state.catalogLoaded = true;
-      renderList();
-      openInitialFromPath();
+      if (state.view === "list" && (state.tab === "popular" || (state.tab === "search" && state.query.trim().length < 2))) {{
+        renderList();
+      }}
+      if (!initSeed.length) openInitialFromPath();
     }})
     .catch(function(){{
-      state.catalogLoaded = true;
-      $("listHint").textContent = "Не удалось загрузить каталог. Попробуйте обновить страницу.";
-      $("listHint").classList.remove("is-hidden");
+      if (!state.catalog.length) {{
+        state.catalogLoaded = true;
+        $("listHint").textContent = "Не удалось загрузить каталог. Попробуйте обновить страницу.";
+        $("listHint").classList.remove("is-hidden");
+      }}
     }});
 }})();
 </script>

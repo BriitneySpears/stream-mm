@@ -16612,9 +16612,28 @@ async def handle_old_miniapp(request):
 
 
 async def handle_new_site(request):
-    """Serve the clean light touch-first Kino+ interface at /new."""
+    """Serve the clean light touch-first Kino+ interface at /new with instant popular catalog."""
     base_url = _request_base_url(request)
-    html_text = new_site.render_new_site_html(base_url=base_url)
+    initial_items: list[dict[str, Any]] = []
+    allow_seed = True
+    if REQUIRE_AUTH_TO_WATCH:
+        reg_user, _, _ = await _get_authenticated_user(request)
+        allow_seed = reg_user is not None
+    if allow_seed:
+        try:
+            all_items = _build_site_catalog_items(include_unbound=True)
+            all_items.sort(
+                key=lambda x: (
+                    1 if x.get("poster") else 0,
+                    int(x.get("year") or 0),
+                    float(x.get("rating_kp") or x.get("rating_imdb") or 0),
+                ),
+                reverse=True,
+            )
+            initial_items = all_items[:60]
+        except Exception as exc:
+            logger.warning(f"Failed seeding initial items for /new: {exc}")
+    html_text = new_site.render_new_site_html(base_url=base_url, initial_items=initial_items)
     return web.Response(
         text=html_text,
         content_type="text/html",
@@ -18216,6 +18235,32 @@ async def handle_qr_frame_asset(request):
     raise web.HTTPFound(_QR_FRAME_FALLBACK_URL)
 
 
+_kino_logo_light_cache: bytes | None = None
+
+
+async def handle_kino_logo_light_asset(request):
+    global _kino_logo_light_cache
+    if _kino_logo_light_cache is None:
+        asset_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "public",
+            "assets",
+            "kino_logo_light.png",
+        )
+        try:
+            with open(asset_path, "rb") as f:
+                _kino_logo_light_cache = f.read()
+        except Exception:
+            _kino_logo_light_cache = b""
+    if _kino_logo_light_cache:
+        return web.Response(
+            body=_kino_logo_light_cache,
+            content_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return web.Response(status=404)
+
+
 async def handle_poster_wall_asset(request):
     global _poster_wall_cache
     if _poster_wall_cache is None:
@@ -19649,6 +19694,7 @@ def create_app():
     app.router.add_get("/embed-stream/{token}", handle_embed_stream)
     app.router.add_get("/assets/qr_frame.png", handle_qr_frame_asset)
     app.router.add_get("/assets/poster_wall.jpg", handle_poster_wall_asset)
+    app.router.add_get("/assets/kino_logo_light.png", handle_kino_logo_light_asset)
     for _pwa_route in _PWA_PUBLIC_FILES:
         app.router.add_get(_pwa_route, handle_pwa_public_asset)
     app.router.add_get("/api/catalog", handle_api_catalog)
