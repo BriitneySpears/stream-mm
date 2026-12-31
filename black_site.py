@@ -352,12 +352,27 @@ def render_black_site_html(
     pointer-events: none;
   }}
 
+  /* ── New Year 2027 Greeting (plain text, no card/backdrop) ───── */
+  .ny27-greeting {{
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: clamp(22px, 3.6vw, 34px) clamp(16px, 4vw, 48px) 0;
+    text-align: center;
+    font-size: clamp(13.5px, 1.25vw, 15px);
+    line-height: 1.5;
+    color: rgba(255, 246, 214, 0.86);
+  }}
+  .ny27-greeting strong {{
+    color: #f5d76e;
+    font-weight: 700;
+  }}
+
   /* ── Inline Multi-Season Player Section ───────────────────────── */
   .player-section {{
     position: relative;
     z-index: 2;
     width: 100%;
-    padding: clamp(56px, 8vw, 96px) clamp(16px, 4vw, 48px) clamp(48px, 7vw, 84px);
+    padding: clamp(22px, 4vw, 42px) clamp(16px, 4vw, 48px) clamp(48px, 7vw, 84px);
     background: transparent;
   }}
   .player-wrap {{
@@ -1205,6 +1220,8 @@ def render_black_site_html(
 </section>
 
 <main>
+  <p class="ny27-greeting"><strong>С Новым 2027 годом!</strong> Пусть новый год принесёт яркие премьеры и уютные вечера.</p>
+
   <section class="player-section" id="player" aria-label="Плеер Леди Баг и Супер-Кот">
     <div class="player-wrap">
       <div class="player-head">

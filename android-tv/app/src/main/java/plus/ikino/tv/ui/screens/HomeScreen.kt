@@ -30,7 +30,9 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +61,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,18 +91,20 @@ fun HomeScreen(
     progressMap: Map<String, WatchProgressEntry>,
     activeProfileName: String,
     isKidProfile: Boolean,
-    @Suppress("UNUSED_PARAMETER") isRefreshing: Boolean,
+    isRefreshing: Boolean,
+    catalogError: String? = null,
     onOpenDetails: (MediaItem) -> Unit,
     onQuickPlay: (MediaItem) -> Unit,
     onToggleFavorite: (MediaItem) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenAccount: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onRefresh: () -> Unit
+    onRefresh: () -> Unit
 ) {
     var activeSection by remember { mutableStateOf(HomeSection.HOME) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val watchFocus = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
     val context = LocalContext.current
 
     fun scrollToTop() {
@@ -156,8 +161,12 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { watchFocus.requestFocus() }
+    LaunchedEffect(items.isEmpty(), isRefreshing) {
+        if (items.isEmpty() && !isRefreshing) {
+            runCatching { retryFocus.requestFocus() }
+        } else if (items.isNotEmpty()) {
+            runCatching { watchFocus.requestFocus() }
+        }
     }
 
     val rows = remember(sectionItems, continueItems, activeSection, favorites) {
@@ -375,15 +384,58 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "Каталог пока пуст",
-                                color = KinoColors.TextSecondary,
-                                fontSize = 17.sp
-                            )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                if (isRefreshing) {
+                                    CircularProgressIndicator(
+                                        color = KinoColors.AccentRoseBright,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Text(
+                                        text = "Загружаем каталог Kino+…",
+                                        color = KinoColors.TextSecondary,
+                                        fontSize = 18.sp
+                                    )
+                                } else {
+                                    Text(
+                                        text = catalogError ?: "Каталог пока пуст",
+                                        color = KinoColors.TextSecondary,
+                                        fontSize = 17.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    TvActionButton(
+                                        text = "Повторить загрузку",
+                                        icon = Icons.Rounded.Refresh,
+                                        primary = true,
+                                        modifier = Modifier.focusRequester(retryFocus),
+                                        onClick = onRefresh
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            item(key = "ny27_greeting") {
+                Text(
+                    text = "С Новым 2027 годом! Пусть новый год принесёт яркие премьеры и уютные вечера.",
+                    color = Color(0xD9FFF6DC),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 48.dp, vertical = 4.dp)
+                )
             }
 
             if (rows.isEmpty()) {

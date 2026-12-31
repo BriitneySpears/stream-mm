@@ -302,6 +302,8 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #222;color:#ededed}
 .cmt-as b{color:#f2f2f2}
 .ftr{padding:12px 16px;border-top:1px solid #1c1c1c;background:#000;font-size:12px;color:#7e7e7e;display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
 .ftr a{color:#a8a8a8}
+.ny27-greeting{margin:0 0 12px;font-size:13px;line-height:1.45;color:#bcb8ad}
+.ny27-greeting strong{color:#f5d76e;font-weight:700}
 @media(max-width:860px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:620px){
 .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px}
@@ -310,7 +312,7 @@ table.meta td{padding:4px 0;border-bottom:1px dotted #222;color:#ededed}
 .detail-logo{max-height:72px}
 .ad-slot-top,.ad-slot-mid,.ad-slot-bottom{min-height:72px}
 .rate-wrap{margin-left:0}
-.hdr{padding:6px 12px}.hdr-row{flex-wrap:wrap;gap:6px 10px}.logo{height:28px}.logo img{height:34px;max-width:130px;transform:scale(1.08)}.search{flex:1 0 100%;max-width:none;order:3;margin:0}.search input,.search button{height:30px;font-size:12.5px}.main{padding:12px}.ftr{padding:10px 12px}
+.hdr{padding:6px 12px}.hdr-row{flex-wrap:wrap;gap:6px 10px}.logo{height:28px}.logo img{height:34px;max-width:130px;transform:scale(1.08)}.search{flex:1 0 100%;max-width:none;order:3;margin:0}.search input,.search button{height:30px;font-size:12.5px}.main{padding:12px}.ftr{padding:10px 12px}.ny27-greeting{font-size:12.5px}
 }
 """
 
@@ -409,6 +411,7 @@ def _render_shell(
   </div>
 </header>
 <main class="main">
+<p class="ny27-greeting"><strong>С Новым 2027 годом!</strong> Пусть новый год принесёт яркие премьеры и уютные вечера.</p>
 {_render_ad_slot("top-banner", "Рекламный баннер", "970×90 / 728×90 / адаптивный", "ad-slot-top")}
 {body_html}
 {_render_ad_slot("bottom-banner", "Рекламный баннер", "970×90 / 728×90 / адаптивный", "ad-slot-bottom")}
@@ -425,6 +428,61 @@ def _render_shell(
 </footer>
 </div>
 </div>
+<script>
+(function(){{
+  var cap=window.Capacitor;
+  var isNative=Boolean((cap&&typeof cap.isNativePlatform==='function'&&cap.isNativePlatform())||(window.KinoNative&&typeof window.KinoNative.isAvailable==='function'));
+  if(!isNative)return;
+  var KEY='kino_ny27_confetti_at';
+  var HOUR_MS=3600000;
+  function launchConfetti(){{
+    if(document.hidden||document.getElementById('ny27CapCanvas'))return;
+    var last=0;
+    try{{last=parseInt(localStorage.getItem(KEY)||'0',10)||0;}}catch(e){{}}
+    var now=Date.now();
+    if(now-last<HOUR_MS)return;
+    try{{localStorage.setItem(KEY,String(now));}}catch(e){{}}
+    var c=document.createElement('canvas');
+    c.id='ny27CapCanvas';
+    c.style.cssText='position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:99999;';
+    document.body.appendChild(c);
+    var ctx=c.getContext('2d');
+    if(!ctx){{c.remove();return;}}
+    var dpr=Math.min(window.devicePixelRatio||1,2);
+    var w=window.innerWidth||360,h=window.innerHeight||640;
+    c.width=w*dpr;c.height=h*dpr;ctx.scale(dpr,dpr);
+    var cols=['#f5d76e','#ee5087','#ffffff','#e40f2c','#50e3c2','#ff9f43'];
+    var parts=[];
+    for(var i=0;i<110;i++){{
+      parts.push({{x:Math.random()*w,y:-20-Math.random()*h*0.45,vx:(Math.random()-0.5)*3.2,vy:2.4+Math.random()*3.8,w:6+Math.random()*6,h:4+Math.random()*5,rot:Math.random()*6.28,vr:(Math.random()-0.5)*0.16,col:cols[i%cols.length],ph:Math.random()*6.28}});
+    }}
+    var t0=performance.now();
+    function tick(nowTs){{
+      var el=nowTs-t0;
+      if(el>4600){{c.remove();return;}}
+      ctx.clearRect(0,0,w,h);
+      var fade=el>3600?Math.max(0,1-(el-3600)/1000):1;
+      for(var i=0;i<parts.length;i++){{
+        var p=parts[i];
+        p.x+=p.vx+Math.sin(p.ph+el*0.004)*0.6;
+        p.y+=p.vy;
+        p.rot+=p.vr;
+        ctx.save();
+        ctx.globalAlpha=fade*0.92;
+        ctx.translate(p.x,p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle=p.col;
+        ctx.fillRect(-p.w/2,-p.h/2,p.w,p.h);
+        ctx.restore();
+      }}
+      requestAnimationFrame(tick);
+    }}
+    requestAnimationFrame(tick);
+  }}
+  launchConfetti();
+  document.addEventListener('visibilitychange',function(){{if(!document.hidden)launchConfetti();}});
+}})();
+</script>
 </body>
 </html>"""
 

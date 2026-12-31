@@ -14,6 +14,7 @@ final class SessionStore {
         static let autoplayNext = "kino_autoplay_next"
         static let playIntro = "kino_play_intro"
         static let cachedCatalog = "kino_cached_catalog_data"
+        static let lastConfettiAt = "kino_ny27_confetti_at"
     }
 
     var sessionToken: String? {
@@ -46,6 +47,11 @@ final class SessionStore {
     var cachedCatalogData: Data? {
         get { defaults.data(forKey: Keys.cachedCatalog) }
         set { defaults.set(newValue, forKey: Keys.cachedCatalog) }
+    }
+
+    var lastConfettiAt: TimeInterval {
+        get { defaults.double(forKey: Keys.lastConfettiAt) }
+        set { defaults.set(newValue, forKey: Keys.lastConfettiAt) }
     }
 
     func getLocalFavorites(profileId: String) -> [String] {

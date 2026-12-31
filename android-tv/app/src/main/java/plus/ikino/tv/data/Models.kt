@@ -64,10 +64,13 @@ data class MediaItem(
     val genres: List<String>,
     val cast: List<String>,
     val hasEn: Boolean,
-    val seasons: List<SeasonItem>
+    val seasons: List<SeasonItem>,
+    val seasonCount: Int = seasons.size,
+    val episodeCount: Int = seasons.sumOf { it.episodes.size }
 ) {
     val isSeries: Boolean
-        get() = seasons.size > 1 || seasons.sumOf { it.episodes.size } > 1 ||
+        get() = seasonCount > 1 || episodeCount > 1 ||
+            seasons.size > 1 || seasons.sumOf { it.episodes.size } > 1 ||
             type.equals("Сериал", ignoreCase = true)
 
     val numericAgeRating: Int
@@ -156,6 +159,8 @@ data class MediaItem(
                 }
             }
 
+            val fallbackSeasonCount = seasons.size
+            val fallbackEpisodeCount = seasons.sumOf { it.episodes.size }
             return MediaItem(
                 botId = obj.optString("bot_id", ""),
                 kpId = obj.optIntOrNull("kp_id"),
@@ -183,7 +188,9 @@ data class MediaItem(
                 genres = obj.optStringList("genres"),
                 cast = obj.optCastList("cast"),
                 hasEn = obj.optBoolean("has_en", false),
-                seasons = seasons
+                seasons = seasons,
+                seasonCount = obj.optInt("season_count", fallbackSeasonCount).coerceAtLeast(fallbackSeasonCount),
+                episodeCount = obj.optInt("episode_count", fallbackEpisodeCount).coerceAtLeast(fallbackEpisodeCount)
             )
         }
     }

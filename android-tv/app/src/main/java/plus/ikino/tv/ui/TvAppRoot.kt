@@ -1,6 +1,15 @@
 package plus.ikino.tv.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -8,6 +17,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import plus.ikino.tv.data.IntroInfo
@@ -57,11 +75,22 @@ fun TvAppRoot(
     var allItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var introInfo by remember { mutableStateOf<IntroInfo?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
 
     var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
     var progressMap by remember { mutableStateOf<Map<String, WatchProgressEntry>>(emptyMap()) }
     var autoplayNext by remember { mutableStateOf(sessionStore.autoplayNext) }
     var playIntroOnLaunch by remember { mutableStateOf(sessionStore.playIntroOnLaunch) }
+
+    var hasShownLaunchConfetti by remember { mutableStateOf(false) }
+    var showLaunchConfetti by remember { mutableStateOf(false) }
+
+    LaunchedEffect(route) {
+        if (route is TvRoute.Home && !hasShownLaunchConfetti) {
+            hasShownLaunchConfetti = true
+            showLaunchConfetti = true
+        }
+    }
 
     fun loadProfileState(u: UserAccount?, profileId: String) {
         val localFavs = sessionStore.getLocalFavorites(profileId)
@@ -102,16 +131,35 @@ fun TvAppRoot(
         loadProfileState(user, profileId)
     }
 
+    fun cacheFullItem(full: MediaItem) {
+        if (full.botId.isBlank()) return
+        allItems = allItems.map { existing ->
+            if (existing.botId == full.botId) full else existing
+        }
+    }
+
     fun refreshCatalog() {
         scope.launch {
             isRefreshing = true
+            catalogError = null
             apiClient.fetchCatalog().onSuccess { payload ->
                 if (payload.items.isNotEmpty()) {
                     allItems = payload.items
+                    catalogError = null
+                } else if (allItems.isEmpty()) {
+                    catalogError = if (payload.requireAuthToWatch && user == null) {
+                        "Для просмотра каталога нужно войти в аккаунт"
+                    } else {
+                        "Сервер вернул пустой каталог"
+                    }
                 }
                 introInfo = payload.intro
                 if (payload.botUsername.isNotBlank()) botUsername = payload.botUsername
                 if (payload.requireAuthToWatch) requireAuthToWatch = true
+            }.onFailure { err ->
+                if (allItems.isEmpty()) {
+                    catalogError = err.message ?: "Не удалось загрузить каталог"
+                }
             }
             isRefreshing = false
         }
@@ -171,10 +219,19 @@ fun TvAppRoot(
 
         splashStatus = "Загружаем каталог…"
         apiClient.fetchCatalog().onSuccess { payload ->
-            if (payload.items.isNotEmpty()) allItems = payload.items
+            if (payload.items.isNotEmpty()) {
+                allItems = payload.items
+                catalogError = null
+            } else if (allItems.isEmpty()) {
+                catalogError = "Сервер вернул пустой каталог"
+            }
             introInfo = payload.intro
             if (payload.botUsername.isNotBlank()) botUsername = payload.botUsername
             if (payload.requireAuthToWatch) requireAuthToWatch = true
+        }.onFailure { err ->
+            if (allItems.isEmpty()) {
+                catalogError = err.message ?: "Не удалось загрузить каталог"
+            }
         }
 
         // Guarantee full handwritten Kino+ & Britney Spears Studio reveal plays cleanly
@@ -253,8 +310,9 @@ fun TvAppRoot(
         }
     }
 
-    when (val r = route) {
-        is TvRoute.Splash -> SplashScreen(statusText = splashStatus)
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (val r = route) {
+            is TvRoute.Splash -> SplashScreen(statusText = splashStatus)
 
         is TvRoute.Intro -> IntroVideoScreen(
             introUrl = r.url,
@@ -300,19 +358,31 @@ fun TvAppRoot(
             activeProfileName = activeProfileName,
             isKidProfile = isKidProfile,
             isRefreshing = isRefreshing,
+            catalogError = catalogError,
             onOpenDetails = { item -> route = TvRoute.Details(item) },
             onQuickPlay = { item ->
-                val p = progressMap[item.botId]
-                val sIdx = (p?.seasonIdx ?: 0).coerceIn(0, (item.seasons.size - 1).coerceAtLeast(0))
-                val epIdx = (p?.episodeIdx ?: 0).coerceIn(
-                    0,
-                    ((item.seasons.getOrNull(sIdx)?.episodes?.size ?: 1) - 1).coerceAtLeast(0)
-                )
-                val startMs = if (p != null && p.currentTime > 10) p.currentTime * 1000L else 0L
-                route = TvRoute.Player(
-                    request = PlaybackRequest(item, sIdx, epIdx, startMs),
-                    returnTo = TvRoute.Home
-                )
+                scope.launch {
+                    val resolved = if (item.seasons.isNotEmpty()) {
+                        item
+                    } else {
+                        apiClient.fetchTitleDetails(item)?.also { cacheFullItem(it) }
+                    }
+                    if (resolved == null || resolved.seasons.isEmpty()) {
+                        route = TvRoute.Details(item)
+                        return@launch
+                    }
+                    val p = progressMap[resolved.botId]
+                    val sIdx = (p?.seasonIdx ?: 0).coerceIn(0, (resolved.seasons.size - 1).coerceAtLeast(0))
+                    val epIdx = (p?.episodeIdx ?: 0).coerceIn(
+                        0,
+                        ((resolved.seasons.getOrNull(sIdx)?.episodes?.size ?: 1) - 1).coerceAtLeast(0)
+                    )
+                    val startMs = if (p != null && p.currentTime > 10) p.currentTime * 1000L else 0L
+                    route = TvRoute.Player(
+                        request = PlaybackRequest(resolved, sIdx, epIdx, startMs),
+                        returnTo = TvRoute.Home
+                    )
+                }
             },
             onToggleFavorite = ::toggleFavorite,
             onOpenSearch = { route = TvRoute.Search },
@@ -333,8 +403,10 @@ fun TvAppRoot(
             apiClient = apiClient,
             isFavorite = favorites.contains(r.item.botId),
             progress = progressMap[r.item.botId],
+            onItemLoaded = ::cacheFullItem,
             onPlay = { req ->
-                route = TvRoute.Player(request = req, returnTo = TvRoute.Details(r.item))
+                cacheFullItem(req.item)
+                route = TvRoute.Player(request = req, returnTo = TvRoute.Details(req.item))
             },
             onToggleFavorite = ::toggleFavorite,
             onBack = { route = TvRoute.Home }
@@ -381,4 +453,109 @@ fun TvAppRoot(
             onBack = { route = TvRoute.Home }
         )
     }
+
+        TvNewYearConfettiOverlay(
+            visible = showLaunchConfetti,
+            onFinished = { showLaunchConfetti = false }
+        )
+    }
 }
+
+private data class TvConfettiParticle(
+    val xFrac: Float,
+    val startYFrac: Float,
+    val speedFrac: Float,
+    val driftAmpDp: Float,
+    val driftCycles: Float,
+    val phase: Float,
+    val widthDp: Float,
+    val heightDp: Float,
+    val startAngle: Float,
+    val spinsDeg: Float,
+    val color: Color,
+    val isCircle: Boolean
+)
+
+@Composable
+private fun TvNewYearConfettiOverlay(
+    visible: Boolean,
+    onFinished: () -> Unit
+) {
+    val progress = remember { Animatable(0f) }
+    val particles = remember {
+        val rng = Random(System.currentTimeMillis())
+        val palette = listOf(
+            Color(0xFFF5D76E),
+            Color(0xFFEE5087),
+            Color.White,
+            Color(0xFFE40F2C),
+            Color(0xFF50E3C2),
+            Color(0xFFFF9F43)
+        )
+        List(130) { idx ->
+            TvConfettiParticle(
+                xFrac = rng.nextFloat().coerceIn(0.02f, 0.98f),
+                startYFrac = -0.05f - rng.nextFloat() * 0.55f,
+                speedFrac = 1.25f + rng.nextFloat() * 0.95f,
+                driftAmpDp = 12f + rng.nextFloat() * 24f,
+                driftCycles = 1.5f + rng.nextFloat() * 2.5f,
+                phase = rng.nextFloat() * (2f * PI.toFloat()),
+                widthDp = 8f + rng.nextFloat() * 8f,
+                heightDp = 5f + rng.nextFloat() * 6f,
+                startAngle = rng.nextFloat() * 360f,
+                spinsDeg = (rng.nextFloat() - 0.5f) * 900f,
+                color = palette[idx % palette.size],
+                isCircle = idx % 5 == 0
+            )
+        }
+    }
+
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
+        progress.snapTo(0f)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 4800, easing = LinearEasing)
+        )
+        onFinished()
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(420))
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            val t = progress.value
+            val alpha = if (t > 0.78f) ((1f - t) / 0.22f).coerceIn(0f, 1f) else 1f
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                for (p in particles) {
+                    val y = (p.startYFrac + t * p.speedFrac) * h
+                    if (y < -40f || y > h + 40f) continue
+                    val driftPx = sin((t * p.driftCycles * 2f * PI + p.phase).toDouble()).toFloat() * p.driftAmpDp.dp.toPx()
+                    val x = p.xFrac * w + driftPx
+                    val pw = p.widthDp.dp.toPx()
+                    val ph = p.heightDp.dp.toPx()
+                    val angle = p.startAngle + t * p.spinsDeg
+                    val c = p.color.copy(alpha = alpha * 0.92f)
+
+                    rotate(degrees = angle, pivot = Offset(x, y)) {
+                        if (p.isCircle) {
+                            drawCircle(color = c, radius = pw * 0.42f, center = Offset(x, y))
+                        } else {
+                            drawRect(
+                                color = c,
+                                topLeft = Offset(x - pw * 0.5f, y - ph * 0.5f),
+                                size = Size(pw, ph)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

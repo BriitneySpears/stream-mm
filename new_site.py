@@ -302,6 +302,18 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }}
 .topbar-link:hover {{ color: var(--ink); background: var(--surface-soft); text-decoration: none; }}
 
+/* New Year 2027 Greeting (plain text, no card) */
+.ny27-greeting {{
+  margin: 4px 0 10px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}}
+.ny27-greeting strong {{
+  color: var(--ink);
+  font-weight: 700;
+}}
+
 /* Smooth view transitions */
 @keyframes viewEnter {{
   0% {{ opacity: 0; transform: translate3d(0, 18px, 0) scale(0.992); }}
@@ -1111,6 +1123,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
       <a class="topbar-link" href="/">К сайту</a>
     </div>
   </header>
+
+  <p class="ny27-greeting"><strong>С Новым 2027 годом!</strong> Пусть новый год принесёт яркие премьеры и уютные вечера.</p>
 
   <main>
     <section class="view active" id="viewList" aria-label="Каталог">

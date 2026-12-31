@@ -845,6 +845,9 @@ def _invalidate_all_runtime_caches() -> None:
         _MINIAPP_CATALOG_CACHE["key"] = None
         _MINIAPP_CATALOG_CACHE["raw"] = b""
         _MINIAPP_CATALOG_CACHE["gz"] = b""
+        _TV_CATALOG_CACHE["key"] = None
+        _TV_CATALOG_CACHE["raw"] = b""
+        _TV_CATALOG_CACHE["gz"] = b""
         _SEO_ITEMS_CACHE["key"] = None
         _SEO_ITEMS_CACHE["items"] = []
         _SEO_HTML_CACHE.clear()
@@ -15721,6 +15724,7 @@ def _verify_telegram_init_data(init_data: str, *, max_age_seconds: int = 7 * 864
 _MINIAPP_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "miniapp.html")
 _MINIAPP_HTML_CACHE: dict[str, Any] = {"mtime": 0.0, "text": "", "raw": b"", "gz": b""}
 _MINIAPP_CATALOG_CACHE: dict[str, Any] = {"key": None, "raw": b"", "gz": b""}
+_TV_CATALOG_CACHE: dict[str, Any] = {"key": None, "raw": b"", "gz": b""}
 _SEO_ITEMS_CACHE: dict[str, Any] = {"key": None, "items": []}
 _SEO_HTML_CACHE: dict[tuple[Any, ...], tuple[bytes, bytes]] = {}
 _SITEMAP_CACHE: dict[tuple[Any, ...], bytes] = {}
@@ -17250,6 +17254,209 @@ async def handle_miniapp_catalog(request):
             "Vary": "Accept-Encoding",
             "Cache-Control": "no-store",
         },
+    )
+
+
+def _compact_tv_catalog_item(it: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep all playable titles for Smart TV without stuffing 28 MB of episode lists into the feed."""
+    if not isinstance(it, dict):
+        return None
+    raw_seasons = it.get("seasons") if isinstance(it.get("seasons"), list) else []
+    season_count = 0
+    episode_count = 0
+    for s in raw_seasons:
+        if not isinstance(s, dict):
+            continue
+        eps = s.get("episodes") if isinstance(s.get("episodes"), list) else []
+        playable_eps = 0
+        for ep in eps:
+            if not isinstance(ep, dict):
+                continue
+            ep_url = str(ep.get("url") or "").strip()
+            has_track_url = any(
+                isinstance(tr, dict) and str(tr.get("url") or "").strip()
+                for tr in (ep.get("audio_tracks") or [])
+            )
+            if ep_url or has_track_url:
+                playable_eps += 1
+        if playable_eps > 0:
+            season_count += 1
+            episode_count += playable_eps
+    if episode_count <= 0:
+        return None
+
+    desc = str(it.get("description") or "").strip()
+    if len(desc) > 320:
+        desc = desc[:317].rstrip() + "…"
+
+    return {
+        "bot_id": it.get("bot_id") or "",
+        "kp_id": it.get("kp_id"),
+        "tmdb_id": it.get("tmdb_id"),
+        "imdb_id": it.get("imdb_id"),
+        "title": it.get("title") or "Без названия",
+        "original_title": it.get("original_title"),
+        "year": it.get("year"),
+        "type": it.get("type") or "Фильм",
+        "rating_kp": it.get("rating_kp"),
+        "rating_tmdb": it.get("rating_tmdb"),
+        "rating_imdb": it.get("rating_imdb"),
+        "rotten_tomatoes": it.get("rotten_tomatoes"),
+        "metascore": it.get("metascore"),
+        "age_rating": it.get("age_rating"),
+        "runtime": it.get("runtime"),
+        "director": it.get("director"),
+        "tagline": it.get("tagline"),
+        "countries": (it.get("countries") or [])[:3],
+        "poster": it.get("poster"),
+        "backdrop": it.get("backdrop"),
+        "logo": it.get("logo"),
+        "trailer_url": it.get("trailer_url"),
+        "description": desc,
+        "genres": (it.get("genres") or [])[:6],
+        "cast": (it.get("cast") or [])[:6],
+        "has_en": bool(it.get("has_en")),
+        "season_count": season_count,
+        "episode_count": episode_count,
+    }
+
+
+async def handle_tv_catalog(request):
+    """Return lightweight gzipped JSON with ALL playable titles for Android TV (~500 KB instead of 47 MB)."""
+    if REQUIRE_AUTH_TO_WATCH:
+        reg_user, _, _ = await _get_authenticated_user(request)
+        if not reg_user:
+            return web.json_response(
+                {
+                    "requires_auth": True,
+                    "require_auth_to_watch": True,
+                    "requires_verification": False,
+                    "turnstile_enabled": False,
+                    "turnstile_site_key": "",
+                    "bot_username": BOT_USERNAME,
+                    "miniapp_short_name": MINIAPP_SHORT_NAME,
+                    "configured": auth_manager.is_configured,
+                    "items": [],
+                    "total": 0,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+    _, early_resp = _authenticate_miniapp_request(request)
+    if early_resp is not None:
+        return early_resp
+
+    if not CATALOG and _sync_task is not None and not _sync_task.done():
+        for _ in range(25):
+            if CATALOG or _sync_task.done():
+                break
+            await asyncio.sleep(0.1)
+
+    intro_payload = _get_public_intro_payload()
+    intro_sig = (
+        intro_payload.get("storage") if intro_payload else "",
+        intro_payload.get("msg_id") if intro_payload else 0,
+        bool(intro_payload),
+    )
+    cache_key = (
+        "tv_v1",
+        _catalog_version,
+        _title_extras_version,
+        aniliberty_mgr.version,
+        aniliberty_mgr.playback_mode,
+        len(CATALOG),
+        len(DISABLED_IDS),
+        intro_sig,
+        bool(REQUIRE_AUTH_TO_WATCH),
+    )
+    if _TV_CATALOG_CACHE["key"] != cache_key or not _TV_CATALOG_CACHE["raw"]:
+        all_items = _build_site_catalog_items(include_unbound=True)
+        tv_items = []
+        for it in all_items:
+            compact = _compact_tv_catalog_item(it)
+            if compact is not None:
+                tv_items.append(compact)
+        payload_bytes = json.dumps(
+            {
+                "requires_auth": False,
+                "require_auth_to_watch": bool(REQUIRE_AUTH_TO_WATCH),
+                "requires_verification": False,
+                "turnstile_enabled": False,
+                "turnstile_site_key": "",
+                "bot_username": BOT_USERNAME,
+                "miniapp_short_name": MINIAPP_SHORT_NAME,
+                "tmdb_enabled": tmdb_client.is_configured(),
+                "omdb_enabled": omdb_client.is_configured(),
+                "intro": intro_payload,
+                "items": tv_items,
+                "total": len(tv_items),
+                "generated_at": _utc_now_iso(),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        _TV_CATALOG_CACHE["key"] = cache_key
+        _TV_CATALOG_CACHE["raw"] = payload_bytes
+        _TV_CATALOG_CACHE["gz"] = gzip.compress(payload_bytes, compresslevel=5)
+
+    accept_enc = (request.headers.get("Accept-Encoding") or "").lower()
+    if "gzip" in accept_enc:
+        return web.Response(
+            status=200,
+            body=_TV_CATALOG_CACHE["gz"],
+            content_type="application/json",
+            charset="utf-8",
+            headers={
+                "Content-Encoding": "gzip",
+                "Vary": "Accept-Encoding",
+                "Cache-Control": "no-store",
+            },
+        )
+    return web.Response(
+        status=200,
+        body=_TV_CATALOG_CACHE["raw"],
+        content_type="application/json",
+        charset="utf-8",
+        headers={
+            "Vary": "Accept-Encoding",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+async def handle_tv_title(request):
+    """Return full single title payload (including seasons, episodes, and audio tracks) for Android TV."""
+    if REQUIRE_AUTH_TO_WATCH:
+        reg_user, _, _ = await _get_authenticated_user(request)
+        if not reg_user:
+            return web.json_response({"found": False, "requires_auth": True}, status=401)
+
+    _, early_resp = _authenticate_miniapp_request(request)
+    if early_resp is not None:
+        return early_resp
+
+    raw_id = (request.match_info.get("id") or "").strip()
+    if not raw_id or len(raw_id) > 80:
+        return web.json_response({"found": False, "error": "Invalid id"}, status=400)
+
+    all_items = _get_cached_site_items()
+    matched = None
+    for it in all_items:
+        if str(it.get("bot_id") or "").strip() == raw_id:
+            matched = it
+            break
+    if matched is None:
+        kp_cand = parse_kp_id(raw_id)
+        if kp_cand:
+            for it in all_items:
+                if it.get("kp_id") == kp_cand:
+                    matched = it
+                    break
+    if matched is None:
+        return web.json_response({"found": False}, status=404, headers={"Cache-Control": "no-store"})
+    return web.json_response(
+        {"found": True, "item": matched},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -19786,6 +19993,8 @@ def create_app():
     app.router.add_get("/api/title/{id}", handle_api_title)
     app.router.add_get("/api/miniapp/catalog", handle_miniapp_catalog)
     app.router.add_get("/api/miniapp/tmdb", handle_miniapp_tmdb)
+    app.router.add_get("/api/tv/catalog", handle_tv_catalog)
+    app.router.add_get("/api/tv/title/{id}", handle_tv_title)
     app.router.add_get("/api/ext/search", handle_ext_search)
     app.router.add_get("/api/ext/item/{id}", handle_ext_item)
     app.router.add_get("/api/ext/resolve", handle_ext_resolve)

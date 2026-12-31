@@ -4,11 +4,19 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 class SessionStore(context: Context) {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("kino_tv_prefs", Context.MODE_PRIVATE)
+    private val catalogCacheFile = File(context.filesDir, "tv_catalog_cache.json")
+
+    init {
+        if (prefs.contains(KEY_CACHED_CATALOG)) {
+            prefs.edit().remove(KEY_CACHED_CATALOG).apply()
+        }
+    }
 
     var sessionToken: String?
         get() = prefs.getString(KEY_SESSION_TOKEN, null)?.takeIf { it.isNotBlank() }
@@ -35,9 +43,18 @@ class SessionStore(context: Context) {
         }
 
     var cachedCatalogRaw: String?
-        get() = prefs.getString(KEY_CACHED_CATALOG, null)?.takeIf { it.isNotBlank() }
+        get() = runCatching {
+            if (!catalogCacheFile.exists()) return@runCatching null
+            catalogCacheFile.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }
+        }.getOrNull()
         set(value) {
-            prefs.edit().putString(KEY_CACHED_CATALOG, value).apply()
+            runCatching {
+                if (value.isNullOrBlank()) {
+                    if (catalogCacheFile.exists()) catalogCacheFile.delete()
+                } else {
+                    catalogCacheFile.writeText(value, Charsets.UTF_8)
+                }
+            }
         }
 
     fun getLocalFavorites(profileId: String): List<String> {

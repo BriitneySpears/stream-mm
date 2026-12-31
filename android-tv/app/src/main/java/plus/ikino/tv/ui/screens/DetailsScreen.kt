@@ -62,6 +62,7 @@ fun DetailsScreen(
     apiClient: KinoApiClient,
     isFavorite: Boolean,
     progress: WatchProgressEntry?,
+    onItemLoaded: (MediaItem) -> Unit = {},
     onPlay: (PlaybackRequest) -> Unit,
     onToggleFavorite: (MediaItem) -> Unit,
     onBack: () -> Unit
@@ -71,14 +72,33 @@ fun DetailsScreen(
         mutableIntStateOf((progress?.seasonIdx ?: 0).coerceIn(0, (initialItem.seasons.size - 1).coerceAtLeast(0)))
     }
     var selectedTrackStreamId by remember(initialItem.botId) { mutableStateOf<String?>(null) }
+    var episodesLoading by remember(initialItem.botId) { mutableStateOf(initialItem.seasons.isEmpty()) }
+    var episodesError by remember(initialItem.botId) { mutableStateOf(false) }
+    var reloadNonce by remember(initialItem.botId) { mutableIntStateOf(0) }
     val playFocus = remember { FocusRequester() }
     val context = LocalContext.current
 
-    LaunchedEffect(initialItem.botId) {
+    LaunchedEffect(initialItem.botId, reloadNonce) {
         runCatching { playFocus.requestFocus() }
-        val enriched = apiClient.enrichItemMetadata(initialItem)
+        var current = item
+        if (current.seasons.isEmpty()) {
+            episodesLoading = true
+            episodesError = false
+            val full = apiClient.fetchTitleDetails(current)
+            if (full != null) {
+                current = full
+                item = full
+                selectedSeasonIdx = (progress?.seasonIdx ?: 0).coerceIn(0, (full.seasons.size - 1).coerceAtLeast(0))
+                onItemLoaded(full)
+            } else {
+                episodesError = true
+            }
+            episodesLoading = false
+        }
+        val enriched = apiClient.enrichItemMetadata(current)
         if (enriched != null) {
             item = enriched
+            onItemLoaded(enriched)
         }
     }
 
@@ -259,14 +279,18 @@ fun DetailsScreen(
                         Spacer(modifier = Modifier.height(22.dp))
 
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val resumeLabel = if (progress != null && progress.currentTime > 10) {
-                                if (item.isSeries) {
-                                    "Продолжить С${(progress.seasonIdx + 1)} Е${(progress.episodeIdx + 1)} (${formatDurationSeconds(progress.currentTime)})"
-                                } else {
-                                    "Продолжить (${formatDurationSeconds(progress.currentTime)})"
+                            val hasStreams = item.seasons.isNotEmpty()
+                            val resumeLabel = when {
+                                !hasStreams && episodesLoading -> "Загрузка серий…"
+                                !hasStreams && episodesError -> "Повторить загрузку серий"
+                                progress != null && progress.currentTime > 10 -> {
+                                    if (item.isSeries) {
+                                        "Продолжить С${(progress.seasonIdx + 1)} Е${(progress.episodeIdx + 1)} (${formatDurationSeconds(progress.currentTime)})"
+                                    } else {
+                                        "Продолжить (${formatDurationSeconds(progress.currentTime)})"
+                                    }
                                 }
-                            } else {
-                                "Смотреть"
+                                else -> "Смотреть"
                             }
 
                             TvActionButton(
@@ -275,6 +299,10 @@ fun DetailsScreen(
                                 primary = true,
                                 modifier = Modifier.focusRequester(playFocus),
                                 onClick = {
+                                    if (!hasStreams) {
+                                        if (!episodesLoading) reloadNonce++
+                                        return@TvActionButton
+                                    }
                                     val sIdx = if (progress != null && progress.currentTime > 10) {
                                         progress.seasonIdx.coerceIn(0, (item.seasons.size - 1).coerceAtLeast(0))
                                     } else selectedSeasonIdx

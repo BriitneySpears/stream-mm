@@ -56,6 +56,11 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 26) {
                 heroSection
 
+                Text("С Новым 2027 годом! Пусть новый год принесёт яркие премьеры и уютные вечера.")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(hexString: "#FFF6DC").opacity(0.84))
+                    .padding(.horizontal, 20)
+
                 if !continueItems.isEmpty {
                     carouselSection(title: "Продолжить просмотр", items: continueItems)
                 }

@@ -1,6 +1,7 @@
 package plus.ikino.tv.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,6 +11,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import plus.ikino.tv.BuildConfig
+import java.io.IOException
 import java.net.URLEncoder
 
 class KinoApiClient(
@@ -78,7 +80,7 @@ class KinoApiClient(
             for (i in 0 until arr.length()) {
                 val itemObj = arr.optJSONObject(i) ?: continue
                 val parsed = MediaItem.fromJson(itemObj)
-                if (parsed.seasons.isNotEmpty()) {
+                if (parsed.seasons.isNotEmpty() || parsed.episodeCount > 0) {
                     add(parsed)
                 }
             }
@@ -106,21 +108,73 @@ class KinoApiClient(
         )
     }
 
-    suspend fun fetchCatalog(): Result<CatalogPayload> = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = authedBuilder("/api/miniapp/catalog").get().build()
-            baseClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Ошибка загрузки каталога (HTTP ${resp.code})")
+    private suspend fun requestCatalogEndpoint(path: String): Pair<Int, String> {
+        var lastCode = 0
+        var lastError: Exception? = null
+        val delays = longArrayOf(0L, 450L, 1100L)
+        for (waitMs in delays) {
+            if (waitMs > 0L) delay(waitMs)
+            try {
+                val req = authedBuilder(path).get().build()
+                baseClient.newCall(req).execute().use { resp ->
+                    lastCode = resp.code
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        return resp.code to body
+                    }
+                    if (resp.code !in intArrayOf(502, 503, 504, 429)) {
+                        return resp.code to body
+                    }
                 }
-                val parsed = parseCatalogJson(body)
-                if (parsed.items.isNotEmpty()) {
-                    sessionStore.cachedCatalogRaw = body
-                }
-                parsed
+            } catch (e: IOException) {
+                lastError = e
             }
         }
+        if (lastError != null && lastCode == 0) {
+            throw lastError
+        }
+        return lastCode to ""
+    }
+
+    suspend fun fetchCatalog(): Result<CatalogPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            var (code, body) = requestCatalogEndpoint("/api/tv/catalog")
+            if (code == 404) {
+                val fallback = requestCatalogEndpoint("/api/miniapp/catalog")
+                code = fallback.first
+                body = fallback.second
+            }
+            if (code !in 200..299 || body.isBlank()) {
+                throw IllegalStateException(
+                    if (code > 0) "Сервер ответил ошибкой HTTP $code"
+                    else "Нет связи с сервером ikino.plus"
+                )
+            }
+            val parsed = parseCatalogJson(body)
+            if (parsed.items.isNotEmpty()) {
+                sessionStore.cachedCatalogRaw = body
+            }
+            parsed
+        }
+    }
+
+    suspend fun fetchTitleDetails(item: MediaItem): MediaItem? = withContext(Dispatchers.IO) {
+        runCatching {
+            val lookupId = item.botId.ifBlank { item.kpId?.toString().orEmpty() }
+            if (lookupId.isBlank()) return@runCatching null
+            val encId = URLEncoder.encode(lookupId, "UTF-8")
+            val req = authedBuilder("/api/tv/title/$encId").get().build()
+            baseClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val json = JSONObject(body)
+                if (!json.optBoolean("found", false)) return@use null
+                val itemObj = json.optJSONObject("item") ?: return@use null
+                val full = MediaItem.fromJson(itemObj)
+                if (full.seasons.isEmpty()) return@use null
+                full
+            }
+        }.getOrNull()
     }
 
     suspend fun enrichItemMetadata(item: MediaItem): MediaItem? = withContext(Dispatchers.IO) {
