@@ -17818,8 +17818,46 @@ def _merge_vary_header(headers, value: str) -> None:
         headers["Vary"] = ", ".join(parts)
 
 
+_PUBLIC_OPEN_CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Max-Age": "600",
+}
+
+_PUBLIC_OPEN_CORS_EXACT = (
+    "/api/ext/search",
+    "/api/ext/resolve",
+    "/api/ext/meta",
+    "/api/metadata/trending",
+    "/api/metadata/search",
+)
+
+
+def _is_public_open_cors_path(path: str) -> bool:
+    if path in _PUBLIC_OPEN_CORS_EXACT:
+        return True
+    if path.startswith("/api/ext/item/"):
+        rest = path[len("/api/ext/item/"):]
+        return bool(rest) and "/" not in rest
+    if path.startswith("/api/metadata/item/"):
+        rest = path[len("/api/metadata/item/"):]
+        return bool(rest) and "/" not in rest
+    return False
+
+
 def _apply_allowed_origin_cors(request, response: web.StreamResponse) -> web.StreamResponse:
-    """Allow https://tv.ikino.plus and *.ikino.plus subdomains (plus Telegram WebView) to access API, metadata, players, and streams."""
+    """Allow https://tv.ikino.plus and *.ikino.plus subdomains (plus Telegram WebView) to access API, metadata, players, and streams, and allow public read-only CORS on keyless /api/ext/* and /api/metadata/* routes."""
+    if _is_public_open_cors_path(request.path):
+        try:
+            hdrs = response.headers
+            if "Access-Control-Allow-Origin" not in hdrs:
+                for hk, hv in _PUBLIC_OPEN_CORS_HEADERS.items():
+                    hdrs[hk] = hv
+                hdrs.pop("Access-Control-Allow-Credentials", None)
+        except Exception:
+            pass
+        return response
     raw_origin = str(request.headers.get("Origin") or "").strip()
     if not raw_origin:
         return response
@@ -17850,6 +17888,8 @@ def _apply_allowed_origin_cors(request, response: web.StreamResponse) -> web.Str
 
 @web.middleware
 async def _http_error_safety_middleware(request, handler):
+    if request.method == "OPTIONS" and _is_public_open_cors_path(request.path):
+        return web.Response(status=204, headers=_PUBLIC_OPEN_CORS_HEADERS)
     if request.method == "OPTIONS" and not request.path.startswith("/api/v1/"):
         raw_origin = str(request.headers.get("Origin") or "").strip()
         origin_url, origin_host = _normalize_origin_header(raw_origin)
