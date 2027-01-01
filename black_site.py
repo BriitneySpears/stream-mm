@@ -22,7 +22,40 @@ MIRACULOUS_LOGO = (
 LADYBUG_KP_ID = 958607
 LADYBUG_FILM_URL = "https://ikino.plus/film/ledi-bag-i-super-kot-2015-kp958607"
 HERO_TEAM_IMG = "/assets/aistudio/IMG_8455_22a8c32c.webp"
+NEWS_NY2027_IMG = "/assets/aistudio/IMG_8488_93c70760.jpeg"
 COMMUNITY_URL = "https://t.me/TWMIRACULOUS"
+
+NEWS_ITEMS: list[dict[str, Any]] = [
+    {
+        "id": "new-year-2027-season-7",
+        "kicker": "Новости сериала",
+        "date": "1 января 2027",
+        "title": "С Новым 2027 годом и даты выхода новых серий 7 сезона",
+        "image": NEWS_NY2027_IMG,
+        "image_alt": "Квами и новогодние шары 2027 над Парижем — Леди Баг и Супер-Кот",
+        "excerpt": (
+            "Всем привет, всех с Новым годом! Желаем счастья, тепла и ярких премьер — "
+            "и напоминаем даты выхода серий 7x08 «Бычий камень» и 7x09 «Тсс!» на Disney Channel CEE."
+        ),
+        "paragraphs": [
+            "Всем привет, всех с Новым годом! 🎉",
+            (
+                "Желаем вам самого наилучшего: счастья, крепкого здоровья, исполнения самых заветных желаний, "
+                "тёплых вечеров с близкими и многого другого. Спасибо, что остаётесь с нами и смотрите "
+                "«Леди Баг и Супер-Кот» вместе с Kino+!"
+            ),
+            "Напоминаем актуальные даты выхода ближайших серий 7 сезона на телеканале Disney Channel CEE:",
+        ],
+        "schedule": [
+            {"code": "7x08", "title": "«Бычий камень»", "date": "25 февраля 2027 года", "channel": "Disney Channel CEE"},
+            {"code": "7x09", "title": "«Тсс!»", "date": "26 февраля 2027 года", "channel": "Disney Channel CEE"},
+        ],
+        "outro": (
+            "Следите за разделом News — как только появятся новые анонсы, тизеры, уточнения по расписанию "
+            "или сами серии, мы сразу опубликуем их здесь."
+        ),
+    }
+]
 
 
 def _safe_url(raw: Any, *, allow_relative: bool = False) -> str:
@@ -123,6 +156,7 @@ def render_black_site_html(
     if not seed_item.get("kp_id"):
         seed_item["kp_id"] = LADYBUG_KP_ID
     seed_json = _safe_json_for_script(seed_item)
+    news_json = _safe_json_for_script(NEWS_ITEMS)
     return f"""<!doctype html>
 <html lang="ru">
 <head>
@@ -577,7 +611,6 @@ def render_black_site_html(
   .selector-block {{
     margin-top: 26px;
     padding-top: 22px;
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
   }}
   .selector-label {{
     font-size: 12px;
@@ -651,6 +684,284 @@ def render_black_site_html(
     background: #e40f2c;
     border-color: #e40f2c;
     color: #ffffff;
+  }}
+
+  /* ── News section & full-screen reader overlay ───────────────── */
+  .news-section {{
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    padding: clamp(56px, 7vw, 96px) clamp(16px, 4vw, 48px) clamp(24px, 4vw, 48px);
+    background: #000000;
+  }}
+  .news-wrap {{
+    width: 100%;
+    max-width: 1040px;
+    margin: 0 auto;
+  }}
+  .news-head {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px 24px;
+    margin-bottom: clamp(20px, 3vw, 28px);
+  }}
+  .news-heading {{
+    margin: 0;
+    font-size: clamp(26px, 4vw, 38px);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.08;
+    color: #ffffff;
+  }}
+  .news-sub {{
+    margin: 0;
+    font-size: 13.5px;
+    color: rgba(255, 255, 255, 0.58);
+  }}
+  .news-list {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 240px));
+    gap: clamp(18px, 2.6vw, 28px);
+    align-items: start;
+  }}
+  .news-card {{
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }}
+  .news-card:focus-visible,
+  .news-modal-close:focus-visible {{
+    outline: 2px solid #f0cf70;
+    outline-offset: 4px;
+    border-radius: 14px;
+  }}
+  .news-media {{
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 5;
+    overflow: hidden;
+    border-radius: 14px;
+    background: #0a0a0d;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease;
+  }}
+  .news-media img {{
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 30%;
+    display: block;
+    transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  }}
+  .news-card:hover .news-media {{
+    transform: translateY(-3px);
+    border-color: rgba(240, 207, 112, 0.6);
+  }}
+  .news-card:hover .news-media img {{
+    transform: scale(1.03);
+  }}
+  .news-body {{
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }}
+  .news-meta {{
+    margin: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: rgba(240, 207, 112, 0.85);
+    line-height: 1.35;
+  }}
+  .news-title {{
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.32;
+    color: #ffffff;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }}
+  .news-card:hover .news-title {{
+    color: #f0cf70;
+  }}
+  .news-schedule-row {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 16px;
+    padding: 10px 0;
+    font-size: 13.5px;
+    line-height: 1.45;
+  }}
+  .news-schedule-ep {{
+    font-weight: 700;
+    color: #ffffff;
+  }}
+  .news-schedule-date {{
+    color: rgba(255, 255, 255, 0.68);
+  }}
+
+  /* Full-screen news reader modal */
+  html.news-modal-open,
+  body.news-modal-open {{
+    overflow: hidden;
+  }}
+  .news-modal {{
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: #000000;
+    color: #ffffff;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 220ms ease, visibility 220ms ease;
+  }}
+  .news-modal.is-open {{
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }}
+  .news-modal-bar {{
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: max(14px, env(safe-area-inset-top)) clamp(16px, 4vw, 48px) 14px;
+    background: rgba(0, 0, 0, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }}
+  .news-modal-label {{
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.65);
+  }}
+  .news-modal-close {{
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: transparent;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    min-height: 40px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    transition: background-color 160ms ease, border-color 160ms ease;
+  }}
+  .news-modal-close:hover {{
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.44);
+  }}
+  .news-modal-close svg {{
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }}
+  .news-article {{
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    padding: clamp(24px, 4vw, 48px) clamp(18px, 4vw, 32px) max(56px, calc(env(safe-area-inset-bottom) + 32px));
+  }}
+  .news-article-meta {{
+    margin: 0 0 12px;
+    font-size: 13.5px;
+    color: #f0cf70;
+  }}
+  .news-article-title {{
+    margin: 0 0 clamp(22px, 3vw, 30px);
+    font-size: clamp(26px, 4.4vw, 44px);
+    font-weight: 800;
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+    color: #ffffff;
+    text-wrap: balance;
+  }}
+  .news-article-figure {{
+    margin: 0 0 clamp(24px, 3.5vw, 34px);
+    width: 100%;
+    border-radius: 16px;
+    overflow: hidden;
+    background: #07070b;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    justify-content: center;
+  }}
+  .news-article-figure img {{
+    display: block;
+    width: 100%;
+    max-height: 78dvh;
+    object-fit: contain;
+    background: #05050a;
+  }}
+  .news-article-text p {{
+    margin: 0 0 18px;
+    font-size: clamp(16px, 1.5vw, 18px);
+    line-height: 1.72;
+    color: rgba(255, 255, 255, 0.88);
+  }}
+  .news-article-schedule {{
+    margin: 22px 0 26px;
+  }}
+  .news-article-schedule .news-schedule-row {{
+    padding: 12px 0;
+    font-size: clamp(15px, 1.4vw, 17px);
+  }}
+  .news-article-schedule .news-schedule-channel {{
+    display: block;
+    font-size: 13px;
+    color: rgba(240, 207, 112, 0.85);
+    margin-top: 2px;
+  }}
+  .news-article-footer {{
+    margin-top: 32px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }}
+  @media (max-width: 560px) {{
+    .news-list {{
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }}
+    .news-title {{
+      font-size: 13.5px;
+    }}
   }}
 
   /* ── Slanted red community & cooperation band (IMG_8454) ──────── */
@@ -832,7 +1143,6 @@ def render_black_site_html(
     padding: clamp(56px, 8vw, 88px) clamp(20px, 5vw, 48px) clamp(38px, 5vw, 56px);
     background: #000000;
     text-align: center;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }}
   .footer-inner {{
     width: 100%;
@@ -846,36 +1156,9 @@ def render_black_site_html(
     width: clamp(108px, 16vw, 142px);
     height: auto;
     display: block;
-    margin: 0 0 22px;
+    margin: 0 0 clamp(32px, 5vw, 48px);
     user-select: none;
     -webkit-user-drag: none;
-  }}
-  .footer-icons {{
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 26px;
-    margin-bottom: clamp(40px, 6vw, 58px);
-  }}
-  .footer-icon-link {{
-    color: #ffffff;
-    width: 40px;
-    height: 40px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    transition: opacity 160ms ease, transform 160ms ease;
-  }}
-  .footer-icon-link:hover {{
-    opacity: 0.72;
-    transform: translateY(-2px);
-  }}
-  .footer-icon-link svg {{
-    width: 24px;
-    height: 24px;
-    fill: currentColor;
-    display: block;
   }}
 
   .footer-cols {{
@@ -942,10 +1225,21 @@ def render_black_site_html(
     line-height: 1.6;
     color: rgba(255, 255, 255, 0.5);
   }}
+  .footer-contact {{
+    margin: 0 0 10px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.62);
+  }}
+  .footer-contact a {{
+    color: #ffffff;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }}
 
   @media (prefers-reduced-motion: reduce) {{
     html {{ scroll-behavior: auto; }}
-    .hero-cta, .mode-btn, .season-btn, .ep-btn, .ep-nav-btn, .footer-icon-link {{ transition: none; }}
+    .hero-cta, .mode-btn, .season-btn, .ep-btn, .ep-nav-btn, .footer-icon-link, .news-media img, .news-modal, .news-open-btn {{ transition: none; }}
   }}
 
   /* ── Tablet / iPad layout (IMG_8438) ──────────────────────────── */
@@ -1261,6 +1555,16 @@ def render_black_site_html(
     </div>
   </section>
 
+  <section class="news-section" id="news" aria-label="Новости Леди Баг и Супер-Кот">
+    <div class="news-wrap">
+      <div class="news-head">
+        <h2 class="news-heading">News</h2>
+        <p class="news-sub">Объявления, поздравления и даты выхода новых серий</p>
+      </div>
+      <div class="news-list" id="newsList"></div>
+    </div>
+  </section>
+
   <section class="promo-wrap" id="community" aria-label="Канал, обсуждение и сотрудничество">
     <div class="promo-shell">
       <div class="promo-band">
@@ -1333,32 +1637,20 @@ def render_black_site_html(
 <footer class="site-footer" id="footer">
   <div class="footer-inner">
     <img class="footer-brand-logo" src="/assets/kino_logo_white.png" alt="Kino+" loading="lazy" />
-    <div class="footer-icons">
-      <a class="footer-icon-link" href="#player" aria-label="Смотреть серии">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-      </a>
-      <a class="footer-icon-link" href="/new" aria-label="Новый сайт Kino+">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z"/></svg>
-      </a>
-      <a class="footer-icon-link" href="/lite" aria-label="Каталог Kino+">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
-      </a>
-      <a class="footer-icon-link" href="#top" aria-label="Наверх">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5l7 7-1.4 1.4L13 8.8V19h-2V8.8l-4.6 4.6L5 12z"/></svg>
-      </a>
-    </div>
 
     <div class="footer-cols">
       <div class="footer-col">
         <h4 class="footer-col-title">Просмотр</h4>
         <a class="footer-link" href="#player">Плеер</a>
         <a class="footer-link" href="#player" id="footerSeason7Link">Сезон 7</a>
+        <a class="footer-link" href="#news">News</a>
         <a class="footer-link" href="/new">Kino+ New</a>
         <a class="footer-link" href="/lite">Каталог</a>
       </div>
       <div class="footer-col">
         <h4 class="footer-col-title">Информация</h4>
         <a class="footer-link" href="#disclaimer">О проекте</a>
+        <a class="footer-link" href="mailto:cooperation@corpkn.com">Сотрудничество и реклама</a>
         <a class="footer-link" href="/">Главная</a>
         <a class="footer-link" href="#top">Наверх</a>
       </div>
@@ -1376,13 +1668,26 @@ def render_black_site_html(
     <p class="footer-disclaimer" id="disclaimer">
       <strong>Мы не сотрудничаем с Miraculous.</strong> Эта страница является неофициальным фан-разделом и никак не связана, не спонсируется и не одобрена Miraculous Corp., ZAG Entertainment или Method Animation. Все права на логотипы, названия и персонажей принадлежат их законным правообладателям.
     </p>
-    <p class="footer-copy">© Kino+</p>
+    <p class="footer-contact">Поддержка, сотрудничество и реклама: <a href="mailto:cooperation@corpkn.com">cooperation@corpkn.com</a></p>
+    <p class="footer-copy">© 2026–2027 Kino+</p>
   </div>
 </footer>
+
+<div class="news-modal" id="newsModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="newsArticleTitle">
+  <div class="news-modal-bar">
+    <span class="news-modal-label">News · Леди Баг и Супер-Кот</span>
+    <button type="button" class="news-modal-close" id="newsModalCloseBtn" aria-label="Закрыть новость">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      <span>Закрыть</span>
+    </button>
+  </div>
+  <article class="news-article" id="newsArticleBody"></article>
+</div>
 
 <script src="/assets/kino_player.js"></script>
 <script>
 window.__MIRACULOUS_INITIAL__ = {seed_json};
+window.__MIRACULOUS_NEWS__ = {news_json};
 (function () {{
   "use strict";
 
@@ -1883,6 +2188,162 @@ window.__MIRACULOUS_INITIAL__ = {seed_json};
   }} else {{
     updateControls();
     loadFromCatalog(false);
+  }}
+
+  /* ── News section & full-screen reader ───────────────────────── */
+  var newsItems = Array.isArray(window.__MIRACULOUS_NEWS__) ? window.__MIRACULOUS_NEWS__ : [];
+  var newsListEl = $("newsList");
+  var newsModalEl = $("newsModal");
+  var newsArticleBodyEl = $("newsArticleBody");
+  var newsCloseBtn = $("newsModalCloseBtn");
+  var lastNewsTrigger = null;
+
+  function makeArrowSvg() {{
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M5 12h14M13 6l6 6-6 6");
+    svg.appendChild(path);
+    return svg;
+  }}
+
+  function buildScheduleRows(schedule, includeChannel) {{
+    var wrap = el("div", includeChannel ? "news-article-schedule" : "news-schedule-preview");
+    for (var i = 0; i < schedule.length; i++) {{
+      var rowData = schedule[i];
+      if (!rowData) continue;
+      var row = el("div", "news-schedule-row");
+      var left = el("div", "news-schedule-ep", (rowData.code ? rowData.code + " " : "") + (rowData.title || ""));
+      if (includeChannel && rowData.channel) {{
+        left.appendChild(el("span", "news-schedule-channel", rowData.channel));
+      }}
+      var right = el("div", "news-schedule-date", rowData.date || "");
+      row.appendChild(left);
+      row.appendChild(right);
+      wrap.appendChild(row);
+    }}
+    return wrap;
+  }}
+
+  function openNewsArticle(item, triggerEl, skipHash) {{
+    if (!item || !newsModalEl || !newsArticleBodyEl) return;
+    lastNewsTrigger = triggerEl || document.activeElement;
+    newsArticleBodyEl.innerHTML = "";
+
+    var metaParts = [];
+    if (item.date) metaParts.push(item.date);
+    if (item.kicker) metaParts.push(item.kicker);
+    if (metaParts.length) {{
+      newsArticleBodyEl.appendChild(el("p", "news-article-meta", metaParts.join(" · ")));
+    }}
+
+    var h1 = el("h2", "news-article-title", item.title || "Новость");
+    h1.id = "newsArticleTitle";
+    newsArticleBodyEl.appendChild(h1);
+
+    var imgSrc = safeUrl(item.image, true);
+    if (imgSrc) {{
+      var fig = el("figure", "news-article-figure");
+      var img = document.createElement("img");
+      img.src = imgSrc;
+      img.alt = item.image_alt || item.title || "";
+      img.decoding = "async";
+      fig.appendChild(img);
+      newsArticleBodyEl.appendChild(fig);
+    }}
+
+    var textBox = el("div", "news-article-text");
+    var paras = Array.isArray(item.paragraphs) ? item.paragraphs : [];
+    for (var i = 0; i < paras.length; i++) {{
+      if (paras[i]) textBox.appendChild(el("p", "", paras[i]));
+    }}
+    if (Array.isArray(item.schedule) && item.schedule.length) {{
+      textBox.appendChild(buildScheduleRows(item.schedule, true));
+    }}
+    if (item.outro) {{
+      textBox.appendChild(el("p", "", item.outro));
+    }}
+    newsArticleBodyEl.appendChild(textBox);
+
+    var ftr = el("div", "news-article-footer");
+    ftr.appendChild(el("span", "news-sub", "Kino+ · Леди Баг и Супер-Кот"));
+    var backBtn = el("button", "news-modal-close", "← Вернуться к странице");
+    backBtn.type = "button";
+    backBtn.addEventListener("click", closeNewsArticle);
+    ftr.appendChild(backBtn);
+    newsArticleBodyEl.appendChild(ftr);
+
+    newsModalEl.scrollTop = 0;
+    newsModalEl.classList.add("is-open");
+    newsModalEl.setAttribute("aria-hidden", "false");
+    document.documentElement.classList.add("news-modal-open");
+    document.body.classList.add("news-modal-open");
+    if (!skipHash && item.id) {{
+      try {{ window.history.replaceState(null, "", "#news-" + encodeURIComponent(item.id)); }} catch (e) {{}}
+    }}
+    if (newsCloseBtn) newsCloseBtn.focus();
+  }}
+
+  function closeNewsArticle() {{
+    if (!newsModalEl || !newsModalEl.classList.contains("is-open")) return;
+    newsModalEl.classList.remove("is-open");
+    newsModalEl.setAttribute("aria-hidden", "true");
+    document.documentElement.classList.remove("news-modal-open");
+    document.body.classList.remove("news-modal-open");
+    if (window.location.hash && window.location.hash.indexOf("#news-") === 0) {{
+      try {{ window.history.replaceState(null, "", "#news"); }} catch (e) {{}}
+    }}
+    if (lastNewsTrigger && typeof lastNewsTrigger.focus === "function") {{
+      lastNewsTrigger.focus();
+    }}
+  }}
+
+  function renderNewsList() {{
+    if (!newsListEl) return;
+    newsListEl.innerHTML = "";
+    for (var i = 0; i < newsItems.length; i++) {{
+      (function (item) {{
+        var btn = el("button", "news-card");
+        btn.type = "button";
+        btn.setAttribute("aria-label", "Открыть новость: " + (item.title || ""));
+
+        var imgSrc = safeUrl(item.image, true);
+        if (imgSrc) {{
+          var media = el("div", "news-media");
+          var img = document.createElement("img");
+          img.src = imgSrc;
+          img.alt = item.image_alt || item.title || "";
+          img.loading = "lazy";
+          img.decoding = "async";
+          media.appendChild(img);
+          btn.appendChild(media);
+        }}
+
+        var body = el("div", "news-body");
+        if (item.date) body.appendChild(el("p", "news-meta", item.date));
+        body.appendChild(el("h3", "news-title", item.title || "Новость"));
+        btn.appendChild(body);
+
+        btn.addEventListener("click", function () {{
+          openNewsArticle(item, btn, false);
+        }});
+        newsListEl.appendChild(btn);
+      }})(newsItems[i]);
+    }}
+  }}
+
+  if (newsCloseBtn) newsCloseBtn.addEventListener("click", closeNewsArticle);
+  document.addEventListener("keydown", function (ev) {{
+    if (ev.key === "Escape" && newsModalEl && newsModalEl.classList.contains("is-open")) {{
+      closeNewsArticle();
+    }}
+  }});
+  renderNewsList();
+  if (window.location.hash && window.location.hash.indexOf("#news-") === 0) {{
+    var targetId = decodeURIComponent(window.location.hash.slice(6));
+    var matched = newsItems.find(function (it) {{ return it && it.id === targetId; }});
+    if (matched) openNewsArticle(matched, null, true);
   }}
 
   /* ── Pure black razor-thin violet/magenta sparkles (matching IMG_8436) ── */

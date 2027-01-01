@@ -417,7 +417,8 @@ def _render_shell(
 {_render_ad_slot("bottom-banner", "Рекламный баннер", "970×90 / 728×90 / адаптивный", "ad-slot-bottom")}
 </main>
 <footer class="ftr">
-  <div>Kino+ — быстрый каталог фильмов, сериалов и аниме</div>
+  <div>© 2026–2027 Kino+ — быстрый каталог фильмов, сериалов и аниме</div>
+  <div>По вопросам поддержки, сотрудничества и рекламы: <a href="mailto:cooperation@corpkn.com">cooperation@corpkn.com</a></div>
   <div>
     <a href="/movies">Фильмы</a> ·
     <a href="/series">Сериалы</a> ·

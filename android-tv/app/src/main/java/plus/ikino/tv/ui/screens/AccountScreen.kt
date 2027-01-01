@@ -264,7 +264,39 @@ fun AccountScreen(
                     }
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Поддержка, сотрудничество и реклама",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "По всем вопросам пишите на почту",
+                        color = KinoColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+                Text(
+                    text = "cooperation@corpkn.com",
+                    color = KinoColors.Accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "© 2026–2027 Kino+",
+            color = KinoColors.TextSecondary,
+            fontSize = 13.sp
+        )
     }
 }
 

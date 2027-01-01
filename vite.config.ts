@@ -17,6 +17,11 @@ const PYTHON_PAGES: Record<string, PythonPageSpec> = {
     outDir: 'black',
     code: 'import black_site; print(black_site.render_black_site_html(base_url=""), end="")',
   },
+  home_alone: {
+    file: 'home_alone_site.py',
+    outDir: 'home-alone',
+    code: 'import home_alone_site; print(home_alone_site.render_home_alone_site_html(base_url=""), end="")',
+  },
   new: {
     file: 'new_site.py',
     outDir: 'new',
@@ -80,6 +85,13 @@ function serveMiniappPlugin(): Plugin {
         let pageKey: keyof typeof PYTHON_PAGES | null = null;
         if (urlPath === '/black' || urlPath === '/black/') {
           pageKey = 'black';
+        } else if (
+          urlPath === '/home-alone' ||
+          urlPath === '/home-alone/' ||
+          urlPath === '/odindoma' ||
+          urlPath === '/odindoma/'
+        ) {
+          pageKey = 'home_alone';
         } else if (urlPath === '/new' || urlPath === '/new/' || urlPath.startsWith('/new/')) {
           pageKey = 'new';
         } else if (urlPath === '/lite' || urlPath === '/lite/') {

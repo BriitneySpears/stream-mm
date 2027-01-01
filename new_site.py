@@ -2392,6 +2392,21 @@ window.__KINO_NEW_INIT__ = {seed_json};
     backOld.href = "/";
     actions.appendChild(backOld);
     card.appendChild(actions);
+
+    var contactNote = el("p", "profile-sub");
+    contactNote.style.marginTop = "16px";
+    contactNote.appendChild(document.createTextNode("По вопросам поддержки, сотрудничества и рекламы: "));
+    var mailA = el("a", "", "cooperation@corpkn.com");
+    mailA.href = "mailto:cooperation@corpkn.com";
+    mailA.style.color = "inherit";
+    mailA.style.textDecoration = "underline";
+    contactNote.appendChild(mailA);
+    card.appendChild(contactNote);
+
+    var copyNote = el("p", "profile-sub", "© 2026–2027 Kino+");
+    copyNote.style.marginTop = "8px";
+    copyNote.style.opacity = "0.65";
+    card.appendChild(copyNote);
   }}
 
   /* ---- Bind events ---- */

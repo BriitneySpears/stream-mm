@@ -155,6 +155,37 @@ struct AccountView: View {
                     .padding(18)
                     .kinoGlassCard(cornerRadius: 22)
 
+                    if let mailURL = URL(string: "mailto:cooperation@corpkn.com") {
+                        Link(destination: mailURL) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "envelope")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(KinoPalette.accentBright)
+                                    .frame(width: 26)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Поддержка, сотрудничество и реклама")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(.white)
+                                    Text("cooperation@corpkn.com")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(KinoPalette.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.35))
+                            }
+                            .padding(16)
+                            .kinoGlassCard(cornerRadius: 22)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Text("© 2026–2027 Kino+")
+                        .font(.system(size: 12))
+                        .foregroundStyle(KinoPalette.textMuted)
+                        .padding(.top, 4)
+
                     Spacer().frame(height: 92)
                 }
                 .padding(.horizontal, 18)

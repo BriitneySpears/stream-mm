@@ -8832,6 +8832,7 @@
         turnstileEnabled: false,
         turnstileSiteKey: "",
         supportUsername: "",
+        cooperationEmail: "cooperation@corpkn.com",
         user: null,
         pendingQrToken: "",
         profileGateDismissed: false,
@@ -15726,6 +15727,9 @@
             if (typeof res.data.support_username === "string") {
               state.supportUsername = res.data.support_username;
             }
+            if (typeof res.data.cooperation_email === "string" && res.data.cooperation_email.trim()) {
+              state.cooperationEmail = res.data.cooperation_email.trim();
+            }
             if (res.data.bot_username) state.botUsername = res.data.bot_username;
             if (res.data.authenticated && res.data.user) {
               applyServerUser(res.data.user, true);
@@ -17815,13 +17819,14 @@
 
         const desc = document.createElement("p");
         desc.className = "auth-sheet-desc";
-        desc.textContent = "Опишите ваш вопрос или проблему — сообщение сразу поступит администратору Kino+.";
+        desc.textContent = "Опишите ваш вопрос, проблему или предложение о сотрудничестве — сообщение сразу поступит администратору Kino+.";
 
         const topics = [
           { id: "question", label: "Вопрос" },
           { id: "bug", label: "Ошибка" },
           { id: "content", label: "Фильм" },
           { id: "account", label: "Аккаунт" },
+          { id: "coop", label: "Сотрудничество" },
           { id: "other", label: "Другое" },
         ];
         let selectedTopic = "question";
@@ -17930,6 +17935,20 @@
           });
           authSheetBody.appendChild(tgSupBtn);
         }
+
+        const coopEmail = state.cooperationEmail || "cooperation@corpkn.com";
+        const mailNote = document.createElement("p");
+        mailNote.className = "auth-sheet-desc";
+        mailNote.style.marginTop = "12px";
+        mailNote.style.marginBottom = "0";
+        mailNote.appendChild(document.createTextNode("Поддержка, сотрудничество и реклама: "));
+        const mailLink = document.createElement("a");
+        mailLink.href = "mailto:" + coopEmail;
+        mailLink.textContent = coopEmail;
+        mailLink.style.color = "inherit";
+        mailLink.style.textDecoration = "underline";
+        mailNote.appendChild(mailLink);
+        authSheetBody.appendChild(mailNote);
       }
 
       function openReportSheet(item) {
@@ -18484,6 +18503,7 @@
           poolCountSig,
           canInstallSig,
           state.supportUsername || "",
+          state.cooperationEmail || "",
         ].join("::");
       }
 
@@ -18997,12 +19017,19 @@
         }));
         container.appendChild(makeSettingsSection("Приложение", appRows));
 
+        const coopEmailRow = state.cooperationEmail || "cooperation@corpkn.com";
         container.appendChild(makeSettingsSection("Помощь", [
           makeSettingsRow({
             iconPaths: '<circle cx="12" cy="12" r="9.25"></circle><path d="M9.35 9.15a2.75 2.75 0 0 1 5.3.9c0 1.75-2.65 2.35-2.65 3.85"></path><circle cx="12" cy="16.9" r="0.7" fill="currentColor" stroke="none"></circle>',
             label: "Поддержка",
             value: state.supportUsername ? "@" + state.supportUsername : "Написать",
             onClick: openSupportSheet,
+          }),
+          makeSettingsRow({
+            iconPaths: '<rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path>',
+            label: "Сотрудничество и реклама",
+            value: coopEmailRow,
+            onClick: function () { openUrlExternally("mailto:" + coopEmailRow); },
           }),
         ]));
 
@@ -19051,6 +19078,13 @@
           note.textContent = "База профилей ещё не подключена: укажите SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY и RESEND_API_KEY в переменных сервера.";
           container.appendChild(note);
         }
+
+        const copyNote = document.createElement("div");
+        copyNote.className = "settings-note";
+        copyNote.style.textAlign = "center";
+        copyNote.style.opacity = "0.65";
+        copyNote.textContent = "© 2026–2027 Kino+";
+        container.appendChild(copyNote);
       }
 
       // Automatically re-check bot-chat verification when returning from bot chat (skip when Turnstile widget is active)

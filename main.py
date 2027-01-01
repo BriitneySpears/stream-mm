@@ -68,6 +68,7 @@ from omdb import OmdbClient, parse_imdb_id
 from supabase_auth import SESSION_COOKIE_NAME, SESSION_TTL_DAYS, VISITOR_TOKEN_RE, SupabaseAuthManager
 import new_site
 import black_site
+import home_alone_site
 from developer_api import (
     DeveloperAPIManager,
     PLAN_CONFIGS,
@@ -188,6 +189,7 @@ TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY", "").strip()
 TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
 TURNSTILE_ENABLED = bool(TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY)
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "").strip().lstrip("@")
+COOPERATION_EMAIL = os.getenv("COOPERATION_EMAIL", "cooperation@corpkn.com").strip() or "cooperation@corpkn.com"
 VERIFY_COOKIE_NAME = "kinoplus_verified"
 VERIFY_COOKIE_TTL_DAYS = 30
 _FEEDBACK_RATE_LOG: dict[str, list[float]] = {}
@@ -16669,6 +16671,77 @@ async def handle_black_site(request):
     )
 
 
+async def handle_home_alone_site(request):
+    """Serve the pure-black Home Alone holiday site with snow, garlands, and player at /home-alone and /odindoma."""
+    base_url = _request_base_url(request)
+    ha_items: list[dict[str, Any]] = []
+    allow_seed = True
+    if REQUIRE_AUTH_TO_WATCH:
+        reg_user, _, _ = await _get_authenticated_user(request)
+        allow_seed = reg_user is not None
+    if allow_seed:
+        target_bots = {"br824", "g610", "g5818"}
+        target_kps = {8124, 5928}
+        try:
+            all_items = _build_site_catalog_items(include_unbound=True)
+            for it in all_items:
+                bid = str(it.get("bot_id") or "").strip()
+                try:
+                    kp_v = int(it.get("kp_id") or 0)
+                except Exception:
+                    kp_v = 0
+                imdb_v = str(it.get("imdb_id") or "").strip()
+                t_cand = f"{it.get('title') or ''} {it.get('original_title') or ''}".lower()
+                if (
+                    bid in target_bots
+                    or kp_v in target_kps
+                    or imdb_v in ("tt0099785", "tt0104431", "tt0119303")
+                    or "один дома" in t_cand
+                    or "home alone" in t_cand
+                ):
+                    ha_items.append(dict(it))
+        except Exception as exc:
+            logger.warning(f"Failed seeding Home Alone items: {exc}")
+        if vibix_mgr.enabled:
+            has_first_alt = any(
+                (str(it.get("bot_id") or "") == "br824" or int(it.get("kp_id") or 0) == 8124)
+                and it.get("alt_player")
+                for it in ha_items
+                if isinstance(it, dict)
+            )
+            if not has_first_alt:
+                try:
+                    resolved_alt = await asyncio.wait_for(
+                        vibix_mgr.resolve_by_ids(kp_id=8124, allow_live=True),
+                        timeout=3.0,
+                    )
+                    if resolved_alt:
+                        matched = False
+                        for it in ha_items:
+                            if str(it.get("bot_id") or "") == "br824" or int(it.get("kp_id") or 0) == 8124:
+                                it["alt_player"] = resolved_alt
+                                matched = True
+                                break
+                        if not matched:
+                            ha_items.append({"bot_id": "br824", "kp_id": 8124, "alt_player": resolved_alt})
+                except Exception as exc:
+                    logger.warning(f"Failed pre-resolving Vibix for kp8124 on /home-alone: {exc}")
+    html_text = home_alone_site.render_home_alone_site_html(
+        base_url=base_url,
+        initial_items=ha_items,
+    )
+    return web.Response(
+        text=html_text,
+        content_type="text/html",
+        charset="utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+        },
+    )
+
+
 async def handle_lite_listing(
     request,
     *,
@@ -17941,6 +18014,7 @@ async def handle_auth_me(request):
         "turnstile_enabled": turnstile_active,
         "turnstile_site_key": TURNSTILE_SITE_KEY if turnstile_active else "",
         "support_username": SUPPORT_USERNAME,
+        "cooperation_email": COOPERATION_EMAIL,
         "bot_username": BOT_USERNAME,
         "authenticated": user is not None,
         "user": auth_manager.serialize_user(user, profiles=profiles) if user else None,
@@ -17952,6 +18026,7 @@ _SUPPORT_TOPICS: dict[str, str] = {
     "bug": "Ошибка в приложении",
     "content": "Проблема с фильмом / добавление",
     "account": "Вход и профиль",
+    "coop": "Сотрудничество и реклама",
     "other": "Другое",
 }
 
@@ -18532,6 +18607,14 @@ handle_miraculous_logo_asset = _make_static_asset_handler(
 handle_hero_team_asset = _make_static_asset_handler(
     "aistudio/IMG_8455_22a8c32c.webp",
     "image/webp",
+)
+handle_kevin_home_alone_asset = _make_static_asset_handler(
+    "aistudio/IMG_8475_c501a393.jpeg",
+    "image/jpeg",
+)
+handle_ladybug_ny2027_asset = _make_static_asset_handler(
+    "aistudio/IMG_8488_93c70760.jpeg",
+    "image/jpeg",
 )
 
 
@@ -19944,6 +20027,10 @@ def create_app():
     app.router.add_get("/new/{tail:.*}", handle_new_site)
     app.router.add_get("/black", handle_black_site)
     app.router.add_get("/black/", handle_black_site)
+    app.router.add_get("/home-alone", handle_home_alone_site)
+    app.router.add_get("/home-alone/", handle_home_alone_site)
+    app.router.add_get("/odindoma", handle_home_alone_site)
+    app.router.add_get("/odindoma/", handle_home_alone_site)
     app.router.add_get("/app", handle_miniapp)
     app.router.add_get("/miniapp", handle_miniapp)
     app.router.add_get("/developer", handle_developer_page)
@@ -19978,6 +20065,14 @@ def create_app():
     app.router.add_get(
         "/assets/aistudio/IMG_8455_22a8c32c.webp",
         handle_hero_team_asset,
+    )
+    app.router.add_get(
+        "/assets/aistudio/IMG_8475_c501a393.jpeg",
+        handle_kevin_home_alone_asset,
+    )
+    app.router.add_get(
+        "/assets/aistudio/IMG_8488_93c70760.jpeg",
+        handle_ladybug_ny2027_asset,
     )
     for _pwa_route in _PWA_PUBLIC_FILES:
         app.router.add_get(_pwa_route, handle_pwa_public_asset)
