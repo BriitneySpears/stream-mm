@@ -14888,6 +14888,29 @@ def _build_embed_allowed_origin(request, allowed_domains: list[str]) -> str:
     return ""
 
 
+PARTNER_ALLOWED_DOMAINS: tuple[str, ...] = tuple(
+    d.strip().lower().lstrip(".")
+    for d in (os.getenv("PARTNER_ALLOWED_DOMAINS", "corpkn.com") or "corpkn.com").split(",")
+    if d.strip()
+)
+
+
+def _is_partner_host(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if ":" in h:
+        h = h.split(":", 1)[0]
+    if not h:
+        return False
+    for dom in PARTNER_ALLOWED_DOMAINS:
+        if h == dom or h.endswith("." + dom):
+            return True
+    return False
+
+
+def _is_stream_allowed_host(host: str, request) -> bool:
+    return _is_own_or_tg_host(host, request) or _is_partner_host(host)
+
+
 def _build_stream_cors_headers(request, *, is_embed: bool = False, allowed_origin: str = "") -> dict[str, str]:
     headers = {
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
@@ -14911,16 +14934,17 @@ def _build_stream_cors_headers(request, *, is_embed: bool = False, allowed_origi
         if origin_host == "ikino.plus" or origin_host.endswith(".ikino.plus"):
             headers["Cross-Origin-Resource-Policy"] = "cross-origin"
             return headers
+    elif origin_url and _is_partner_host(origin_host):
+        headers["Access-Control-Allow-Origin"] = origin_url
+        headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+        return headers
     headers["Cross-Origin-Resource-Policy"] = "same-site"
     return headers
 
 
 def _is_direct_stream_allowed(request) -> bool:
-    """Block cross-site hotlinking while keeping ikino.plus, Telegram WebView, and iOS AppleCoreMedia working."""
+    """Block cross-site hotlinking while keeping ikino.plus, partner domains (corpkn.com), Telegram WebView, and iOS AppleCoreMedia working."""
     fetch_site = str(request.headers.get("Sec-Fetch-Site") or "").strip().lower()
-    if fetch_site == "cross-site":
-        return False
-
     raw_origin = str(request.headers.get("Origin") or "").strip()
     raw_referer = str(request.headers.get("Referer") or "").strip()
 
@@ -14931,7 +14955,7 @@ def _is_direct_stream_allowed(request) -> bool:
             return False
     elif has_origin:
         _, orig_host = _normalize_origin_header(raw_origin)
-        if not _is_own_or_tg_host(orig_host, request):
+        if not _is_stream_allowed_host(orig_host, request):
             return False
 
     if has_referer:
@@ -14939,11 +14963,14 @@ def _is_direct_stream_allowed(request) -> bool:
             ref_host = (urlparse(raw_referer).hostname or "").lower()
         except Exception:
             ref_host = ""
-        if not _is_own_or_tg_host(ref_host, request):
+        if not _is_stream_allowed_host(ref_host, request):
             return False
 
     if has_origin or has_referer:
         return True
+
+    if fetch_site == "cross-site":
+        return False
 
     # Neither Origin nor Referer present (common on iOS Safari / AppleCoreMedia / native WebView).
     if fetch_site == "same-origin":
@@ -17533,6 +17560,171 @@ async def handle_tv_title(request):
     )
 
 
+def _absolutize_partner_item(it: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of item with absolute stream/watch URLs for partner playback."""
+    base = (FQDN or "https://ikino.plus").rstrip("/")
+    out = dict(it)
+    raw_seasons = it.get("seasons") if isinstance(it.get("seasons"), list) else []
+    seasons_out: list[dict[str, Any]] = []
+    for s in raw_seasons:
+        if not isinstance(s, dict):
+            continue
+        eps_out: list[dict[str, Any]] = []
+        for ep in (s.get("episodes") or []):
+            if not isinstance(ep, dict):
+                continue
+            ep_copy = dict(ep)
+            ep_url = str(ep_copy.get("url") or "").strip()
+            if ep_url.startswith("/") and not ep_url.startswith("//"):
+                ep_copy["url"] = base + ep_url
+            raw_tracks = ep_copy.get("audio_tracks")
+            if isinstance(raw_tracks, list):
+                tr_out: list[dict[str, Any]] = []
+                for tr in raw_tracks:
+                    if not isinstance(tr, dict):
+                        continue
+                    tc = dict(tr)
+                    tu = str(tc.get("url") or "").strip()
+                    if tu.startswith("/") and not tu.startswith("//"):
+                        tc["url"] = base + tu
+                    tr_out.append(tc)
+                ep_copy["audio_tracks"] = tr_out
+            eps_out.append(ep_copy)
+        seasons_out.append({**s, "episodes": eps_out})
+    out["seasons"] = seasons_out
+    return out
+
+
+def _is_anime_catalog_item(it: dict[str, Any]) -> bool:
+    bid = str(it.get("bot_id") or "")
+    t = str(it.get("type") or "").lower()
+    src = str(it.get("source") or "").lower()
+    return src == "aniliberty" or bid.startswith(ANIME_ID_PREFIX) or "аниме" in t or "anime" in t
+
+
+def _partner_item_matches_type(it: dict[str, Any], mtype: str) -> bool:
+    if not mtype or mtype == "all":
+        return True
+    if mtype == "anime":
+        return _is_anime_catalog_item(it)
+    t = str(it.get("type") or "").lower()
+    if mtype == "movie":
+        return ("фильм" in t or "movie" in t) and not _is_anime_catalog_item(it)
+    if mtype in ("series", "tv"):
+        return ("сериал" in t or "series" in t or "tv" in t) and not _is_anime_catalog_item(it)
+    return True
+
+
+def _partner_item_matches_query(it: dict[str, Any], q_low: str) -> bool:
+    if not q_low:
+        return True
+    hay = " ".join(
+        [
+            str(it.get("title") or ""),
+            str(it.get("original_title") or ""),
+            str(it.get("kp_id") or ""),
+            str(it.get("imdb_id") or ""),
+            str(it.get("year") or ""),
+        ]
+    ).lower()
+    return q_low in hay
+
+
+def _serve_partner_catalog(request, *, forced_type: str | None = None):
+    q_low = (request.query.get("q") or "").strip().lower()[:120]
+    mtype = forced_type or (request.query.get("type") or "all").strip().lower()
+    include_vibix = (request.query.get("include_vibix") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        limit = max(1, min(int(request.query.get("limit") or 60), 200))
+    except (TypeError, ValueError):
+        limit = 60
+    try:
+        offset = max(0, int(request.query.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+
+    all_items = _get_cached_site_items()
+    matched: list[dict[str, Any]] = []
+    for it in all_items:
+        if not isinstance(it, dict):
+            continue
+        if not include_vibix and str(it.get("source") or "").lower() == "vibix" and not _is_anime_catalog_item(it):
+            continue
+        if not _partner_item_matches_type(it, mtype):
+            continue
+        if not _partner_item_matches_query(it, q_low):
+            continue
+        summary = _compact_tv_catalog_item(it)
+        if summary is not None:
+            summary["source"] = it.get("source") or ("aniliberty" if _is_anime_catalog_item(it) else "telegram")
+            summary["has_alt_player"] = bool(it.get("alt_player"))
+            matched.append(summary)
+
+    total = len(matched)
+    page = matched[offset : offset + limit]
+    return web.json_response(
+        {
+            "items": page,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + limit < total,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def handle_partner_catalog(request):
+    """Read-only keyless catalog of Kino+ Telegram releases + AniLiberty anime for approved partner domains (corpkn.com)."""
+    return _serve_partner_catalog(request)
+
+
+async def handle_partner_anime(request):
+    """Read-only keyless catalog of AniLiberty anime with playable Player 1 / HLS URLs for approved partner domains (corpkn.com)."""
+    return _serve_partner_catalog(request, forced_type="anime")
+
+
+async def handle_partner_title(request):
+    """Read-only keyless full playable title payload (episodes, audio tracks, absolute stream URLs, and Vibix alt_player) for approved partner domains (corpkn.com)."""
+    raw_id = (request.match_info.get("id") or "").strip()
+    if not raw_id or len(raw_id) > 80:
+        return web.json_response({"found": False, "error": "Invalid id"}, status=400)
+
+    all_items = _get_cached_site_items()
+    matched = None
+    for it in all_items:
+        if str(it.get("bot_id") or "").strip() == raw_id:
+            matched = it
+            break
+    if matched is None:
+        kp_cand = parse_kp_id(raw_id)
+        if kp_cand:
+            for it in all_items:
+                if it.get("kp_id") == kp_cand:
+                    matched = it
+                    break
+    if matched is None:
+        imdb_cand = parse_imdb_id(raw_id)
+        if imdb_cand:
+            for it in all_items:
+                if str(it.get("imdb_id") or "").lower() == imdb_cand.lower():
+                    matched = it
+                    break
+    if matched is None and vibix_mgr.enabled:
+        m_vx = re.match(r"^vx(\d+)$", raw_id, re.IGNORECASE)
+        if m_vx:
+            cand = vibix_mgr.get_item_payload(int(m_vx.group(1)))
+            if cand and not is_purged_media(s_key=str(cand.get("bot_id") or ""), kp_id=cand.get("kp_id"), imdb_id=cand.get("imdb_id")):
+                matched = cand
+    if matched is None:
+        return web.json_response({"found": False}, status=404, headers={"Cache-Control": "no-store"})
+
+    return web.json_response(
+        {"found": True, "item": _absolutize_partner_item(matched)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def handle_ext_search(request):
     """Search full synced external catalog DB (beyond feed cap). Public JSON, zero secrets."""
     if not vibix_mgr.enabled:
@@ -17846,8 +18038,15 @@ def _is_public_open_cors_path(path: str) -> bool:
     return False
 
 
+def _is_partner_cors_path(path: str) -> bool:
+    return (
+        path in ("/api/partner/catalog", "/api/partner/anime")
+        or (path.startswith("/api/partner/title/") and "/" not in path[len("/api/partner/title/"):] and bool(path[len("/api/partner/title/"):]))
+    )
+
+
 def _apply_allowed_origin_cors(request, response: web.StreamResponse) -> web.StreamResponse:
-    """Allow https://tv.ikino.plus and *.ikino.plus subdomains (plus Telegram WebView) to access API, metadata, players, and streams, and allow public read-only CORS on keyless /api/ext/* and /api/metadata/* routes."""
+    """Allow https://tv.ikino.plus and *.ikino.plus subdomains (plus Telegram WebView) to access API, metadata, players, and streams; allow partner read-only CORS on /api/partner/* for corpkn.com and public read-only CORS on keyless /api/ext/* and /api/metadata/* routes."""
     if _is_public_open_cors_path(request.path):
         try:
             hdrs = response.headers
@@ -17857,6 +18056,22 @@ def _apply_allowed_origin_cors(request, response: web.StreamResponse) -> web.Str
                 hdrs.pop("Access-Control-Allow-Credentials", None)
         except Exception:
             pass
+        return response
+    if _is_partner_cors_path(request.path):
+        raw_p_origin = str(request.headers.get("Origin") or "").strip()
+        p_url, p_host = _normalize_origin_header(raw_p_origin)
+        if p_url and (_is_partner_host(p_host) or _is_own_or_tg_host(p_host, request)):
+            try:
+                hdrs = response.headers
+                hdrs["Access-Control-Allow-Origin"] = p_url
+                hdrs["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+                hdrs["Access-Control-Allow-Headers"] = "Content-Type, Accept"
+                hdrs["Access-Control-Max-Age"] = "600"
+                hdrs["Cross-Origin-Resource-Policy"] = "cross-origin"
+                hdrs.pop("Access-Control-Allow-Credentials", None)
+                _merge_vary_header(hdrs, "Origin")
+            except Exception:
+                pass
         return response
     raw_origin = str(request.headers.get("Origin") or "").strip()
     if not raw_origin:
@@ -17890,6 +18105,37 @@ def _apply_allowed_origin_cors(request, response: web.StreamResponse) -> web.Str
 async def _http_error_safety_middleware(request, handler):
     if request.method == "OPTIONS" and _is_public_open_cors_path(request.path):
         return web.Response(status=204, headers=_PUBLIC_OPEN_CORS_HEADERS)
+    if request.method == "OPTIONS" and _is_partner_cors_path(request.path):
+        raw_p_origin = str(request.headers.get("Origin") or "").strip()
+        p_url, p_host = _normalize_origin_header(raw_p_origin)
+        if p_url and (_is_partner_host(p_host) or _is_own_or_tg_host(p_host, request)):
+            return web.Response(
+                status=204,
+                headers={
+                    "Access-Control-Allow-Origin": p_url,
+                    "Access-Control-Allow-Methods": "GET, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type, Accept",
+                    "Access-Control-Max-Age": "600",
+                    "Cross-Origin-Resource-Policy": "cross-origin",
+                    "Vary": "Origin",
+                },
+            )
+    if request.method == "OPTIONS" and request.path.startswith("/stream/"):
+        raw_s_origin = str(request.headers.get("Origin") or "").strip()
+        s_url, s_host = _normalize_origin_header(raw_s_origin)
+        if s_url and _is_partner_host(s_host):
+            return web.Response(
+                status=204,
+                headers={
+                    "Access-Control-Allow-Origin": s_url,
+                    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+                    "Access-Control-Allow-Headers": "Range, Content-Type, If-Range",
+                    "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, ETag",
+                    "Access-Control-Max-Age": "600",
+                    "Cross-Origin-Resource-Policy": "cross-origin",
+                    "Vary": "Origin",
+                },
+            )
     if request.method == "OPTIONS" and not request.path.startswith("/api/v1/"):
         raw_origin = str(request.headers.get("Origin") or "").strip()
         origin_url, origin_host = _normalize_origin_header(raw_origin)
@@ -20130,6 +20376,9 @@ def create_app():
     app.router.add_get("/api/miniapp/tmdb", handle_miniapp_tmdb)
     app.router.add_get("/api/tv/catalog", handle_tv_catalog)
     app.router.add_get("/api/tv/title/{id}", handle_tv_title)
+    app.router.add_get("/api/partner/catalog", handle_partner_catalog)
+    app.router.add_get("/api/partner/anime", handle_partner_anime)
+    app.router.add_get("/api/partner/title/{id}", handle_partner_title)
     app.router.add_get("/api/ext/search", handle_ext_search)
     app.router.add_get("/api/ext/item/{id}", handle_ext_item)
     app.router.add_get("/api/ext/resolve", handle_ext_resolve)
